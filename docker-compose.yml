@@ -1,0 +1,129 @@
+# RailClone self-hosted stack: API + worker + Redis + Traefik (+ optional local Postgres).
+# Data lives in the PostgreSQL given by DATABASE_URL (.env).
+# Start with: ./install.sh   (or: docker compose up -d --build)
+# The local Postgres container only starts when DATABASE_URL is empty (compose profile "local-db").
+
+services:
+  # Optional local control-plane DB. Enable with: docker compose --profile local-db up -d
+  postgres:
+    image: postgres:16-alpine
+    profiles: ["local-db"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: railclone
+      POSTGRES_PASSWORD: railclone
+      POSTGRES_DB: railclone
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U railclone -d railclone"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    networks:
+      - railcore
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    networks:
+      - railcore
+
+  # Edge reverse proxy. Discovers services through Docker labels.
+  traefik:
+    image: traefik:v3
+    restart: unless-stopped
+    command:
+      - --providers.docker=true
+      - --providers.docker.exposedbydefault=false
+      - --providers.docker.network=railcore
+      - --entrypoints.web.address=:80
+      - --entrypoints.websecure.address=:443
+      - --api.dashboard=false
+      - --log.level=ERROR
+      # Let's Encrypt resolver (used only when ACME_ENABLED=true adds TLS labels to routes)
+      - --certificatesresolvers.le.acme.email=${ACME_EMAIL:-admin@example.com}
+      - --certificatesresolvers.le.acme.storage=/letsencrypt/acme.json
+      - --certificatesresolvers.le.acme.httpchallenge=true
+      - --certificatesresolvers.le.acme.httpchallenge.entrypoint=web
+    ports:
+      - "${PUBLIC_PROXY_PORT:-8080}:80"
+      - "${PUBLIC_PROXY_HTTPS_PORT:-8443}:443"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - letsencrypt:/letsencrypt
+    networks:
+      - railcore
+
+  api:
+    build: .
+    image: railclone:latest
+    restart: unless-stopped
+    command: ["node", "apps/api/dist/index.js"]
+    environment: &rail_env
+      # External PostgreSQL URL (required in production). Falls back to the local-db profile.
+      DATABASE_URL: ${DATABASE_URL:-postgres://railclone:railclone@postgres:5432/railclone}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-railway}
+      APP_ENCRYPTION_KEY: ${APP_ENCRYPTION_KEY:-railclone-dev-encryption-key-change-me}
+      SESSION_SECRET: ${SESSION_SECRET:-railclone-dev-session-secret}
+      CLOUDFLARE_TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+      CLOUDFLARE_TUNNEL_IMAGE: ${CLOUDFLARE_TUNNEL_IMAGE:-cloudflare/cloudflared:latest}
+      PUBLIC_BASE_DOMAIN: ${PUBLIC_BASE_DOMAIN:-up.local}
+      PUBLIC_PROXY_PORT: ${PUBLIC_PROXY_PORT:-8080}
+      PUBLIC_HOST: ${PUBLIC_HOST:-localhost}
+      TRAEFIK_NETWORK: railcore
+      DOCKER_SOCKET: /var/run/docker.sock
+      SERVE_WEB: "true"
+      WEB_DIST: /app/apps/web/dist
+      BUILD_DIR: /tmp/railclone-builds
+      ACME_ENABLED: ${ACME_ENABLED:-false}
+      ACME_EMAIL: ${ACME_EMAIL:-}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    ports:
+      - "${API_PORT:-4000}:4000"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    depends_on:
+      redis:
+        condition: service_healthy
+      traefik:
+        condition: service_started
+    networks:
+      - railcore
+
+  worker:
+    build: .
+    image: railclone:latest
+    restart: unless-stopped
+    command: ["node", "apps/api/dist/worker.js"]
+    environment: *rail_env
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    depends_on:
+      redis:
+        condition: service_healthy
+      api:
+        condition: service_started
+    networks:
+      - railcore
+
+volumes:
+  pgdata:
+  redisdata:
+  letsencrypt:
+
+networks:
+  railcore:
+    name: railcore
+    driver: bridge

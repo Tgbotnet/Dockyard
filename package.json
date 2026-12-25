@@ -1,0 +1,25 @@
+{
+  "name": "railclone",
+  "private": true,
+  "version": "1.0.0",
+  "description": "RailClone — self-hosted Railway-style Docker deployment platform",
+  "workspaces": [
+    "packages/shared",
+    "apps/api",
+    "apps/web"
+  ],
+  "scripts": {
+    "dev": "concurrently -n api,worker,web -c cyan,magenta,green \"npm run dev -w apps/api\" \"npm run worker -w apps/api\" \"npm run dev -w apps/web\"",
+    "dev:api": "npm run dev -w apps/api",
+    "dev:worker": "npm run worker -w apps/api",
+    "dev:web": "npm run dev -w apps/web",
+    "build": "npm run build -w apps/web && npm run build -w apps/api",
+    "typecheck": "npm run typecheck -w apps/api && npm run typecheck -w apps/web",
+    "start": "npm run start -w apps/api",
+    "worker:start": "npm run worker:start -w apps/api"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.0"
+  },
+  "allowScripts": ["esbuild", "protobufjs", "msgpackr-extract", "ssh2", "cpu-features"]
+}

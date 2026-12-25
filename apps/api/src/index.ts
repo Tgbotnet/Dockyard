@@ -1,0 +1,283 @@
+import fs from 'node:fs';
+import Fastify from 'fastify';
+import cookie from '@fastify/cookie';
+import cors from '@fastify/cors';
+import websocket from '@fastify/websocket';
+import fastifyStatic from '@fastify/static';
+import { config } from './config.js';
+import { initDb, query, queryOne } from './db.js';
+import { docker } from './lib/docker.js';
+import { redis, newRedis, CHANNELS } from './lib/redis.js';
+import { verifySessionToken } from './lib/crypto.js';
+import { authRoutes, PUBLIC_API_PATHS } from './routes/auth.js';
+import { projectRoutes } from './routes/projects.js';
+import { serviceRoutes } from './routes/services.js';
+import { variableRoutes } from './routes/variables.js';
+import { volumeRoutes } from './routes/volumes.js';
+import { templateRoutes } from './routes/templates.js';
+import { webhookRoutes } from './routes/webhooks.js';
+import { edgeRoutes } from './routes/edges.js';
+import { getTunnelStatus, startCloudflareTunnelWatchdog } from './lib/tunnel.js';
+
+const app = Fastify({ logger: { level: process.env.LOG_LEVEL || 'info' }, bodyLimit: 5 * 1024 * 1024 });
+
+// Keep the API alive on stray async errors (e.g. a failed dockerode stream).
+process.on('uncaughtException', (err) => {
+  console.error('[api] uncaughtException:', err?.stack || err);
+});
+process.on('unhandledRejection', (err: any) => {
+  console.error('[api] unhandledRejection:', err?.stack || err);
+});
+
+async function main() {
+  await initDb();
+  startCloudflareTunnelWatchdog();
+
+  await app.register(cors, {
+    origin: true,
+    credentials: true,
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  });
+  await app.register(cookie);
+
+  // Keep the raw body so GitHub webhook signatures can be verified.
+  app.addContentTypeParser('application/json', { parseAs: 'string' }, (req, body, done) => {
+    (req as any).rawBody = body;
+    if (typeof body === 'string' && body.length === 0) return done(null, {});
+    try {
+      done(null, JSON.parse(body as string));
+    } catch (err) {
+      done(err as Error, undefined);
+    }
+  });
+
+  await app.register(websocket);
+
+  // ---- auth gate ----
+  app.addHook('onRequest', async (req, reply) => {
+    const url = req.raw.url || '';
+    if (!url.startsWith('/api/')) return;
+    if (url === '/api/health' || url.startsWith('/api/auth/login') || url.startsWith('/api/auth/logout')) return;
+    if (url.startsWith('/api/webhooks/')) return;
+    if (verifySessionToken(req.cookies?.rc_session)) return;
+    return reply.code(401).send({ error: 'Not authenticated' });
+  });
+
+  // ---- health ----
+  app.get('/api/health', async () => {
+    const result: Record<string, any> = { ok: true, time: new Date().toISOString() };
+    try {
+      await query('SELECT 1');
+      result.postgres = 'ok';
+    } catch (err: any) {
+      result.postgres = `error: ${err.message}`;
+      result.ok = false;
+    }
+    try {
+      result.docker = (await docker.ping()) ? 'ok' : 'error';
+    } catch (err: any) {
+      result.docker = `error: ${err.message}`;
+      result.ok = false;
+    }
+    try {
+      result.redis = (await redis.ping()) === 'PONG' ? 'ok' : 'error';
+    } catch (err: any) {
+      result.redis = `error: ${err.message}`;
+      result.ok = false;
+    }
+    try {
+      result.cloudflareTunnel = await getTunnelStatus();
+    } catch (err: any) {
+      result.cloudflareTunnel = `error: ${err.message}`;
+    }
+    return result;
+  });
+
+  await app.register(authRoutes);
+  await app.register(projectRoutes);
+  await app.register(serviceRoutes);
+  await app.register(variableRoutes);
+  await app.register(volumeRoutes);
+  await app.register(templateRoutes);
+  await app.register(webhookRoutes);
+  await app.register(edgeRoutes);
+
+  // ---- deployments ----
+  app.get('/api/deployments/:id', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const row = await queryOne('SELECT * FROM deployments WHERE id = $1', [id]);
+    if (!row) return reply.code(404).send({ error: 'Deployment not found' });
+    return row;
+  });
+
+  app.get('/api/deployments/:id/logs', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const dep = await queryOne('SELECT id FROM deployments WHERE id = $1', [id]);
+    if (!dep) return reply.code(404).send({ error: 'Deployment not found' });
+    return query('SELECT id, message, created_at FROM build_logs WHERE deployment_id = $1 ORDER BY id ASC', [id]);
+  });
+
+  // ---- WebSocket: live build logs ----
+  app.get('/ws/build/:deploymentId', { websocket: true }, async (socket, req) => {
+    const { deploymentId } = req.params as { deploymentId: string };
+    let sub: ReturnType<typeof newRedis> | null = null;
+    try {
+      const history = await query(
+        'SELECT message, created_at FROM build_logs WHERE deployment_id = $1 ORDER BY id ASC',
+        [deploymentId]
+      );
+      for (const row of history) {
+        socket.send(JSON.stringify({ type: 'log', ts: row.created_at, line: row.message, stream: 'build' }));
+      }
+      const dep = await queryOne('SELECT status FROM deployments WHERE id = $1', [deploymentId]);
+      socket.send(JSON.stringify({ type: 'status', status: dep?.status || 'unknown' }));
+
+      sub = newRedis();
+      const channel = CHANNELS.buildLogs(deploymentId);
+      await sub.subscribe(channel);
+      sub.on('message', (_ch: string, message: string) => {
+        if (socket.readyState !== 1) return;
+        try {
+          const parsed = JSON.parse(message);
+          socket.send(JSON.stringify({ type: 'log', ts: parsed.ts, line: parsed.line, stream: 'build' }));
+        } catch {
+          socket.send(JSON.stringify({ type: 'log', ts: new Date().toISOString(), line: message, stream: 'build' }));
+        }
+      });
+    } catch (err: any) {
+      try {
+        socket.send(JSON.stringify({ type: 'error', message: err.message }));
+      } catch {
+        /* socket closed */
+      }
+    }
+    const cleanup = () => {
+      if (sub) {
+        sub.unsubscribe(CHANNELS.buildLogs(deploymentId)).catch(() => {});
+        sub.quit().catch(() => {});
+        sub = null;
+      }
+    };
+    socket.on('close', cleanup);
+    socket.on('error', cleanup);
+  });
+
+  // ---- WebSocket: live runtime logs (follow docker logs of the active container) ----
+  app.get('/ws/logs/:serviceId', { websocket: true }, async (socket, req) => {
+    const { serviceId } = req.params as { serviceId: string };
+    const envId = (req.query as any)?.environmentId as string | undefined;
+    const tail = Math.min(1000, Math.max(10, Number((req.query as any)?.tail || 200)));
+    let stream: NodeJS.ReadableStream | null = null;
+    try {
+      const dep =
+        (envId &&
+          (await queryOne(
+            `SELECT * FROM deployments WHERE service_id = $1 AND environment_id = $2 AND status = 'active'
+              ORDER BY created_at DESC LIMIT 1`,
+            [serviceId, envId]
+          ))) ||
+        (await queryOne(
+          `SELECT d.* FROM deployments d JOIN environments e ON e.id = d.environment_id
+            WHERE d.service_id = $1 AND d.status = 'active' AND e.is_default = true
+            ORDER BY d.created_at DESC LIMIT 1`,
+          [serviceId]
+        ));
+      if (!dep?.container_id) {
+        socket.send(JSON.stringify({ type: 'info', message: 'No running container. Deploy the service first.' }));
+        return;
+      }
+      const container = docker.getContainer(dep.container_id);
+      const info = await container.inspect();
+      if (!info.State.Running) {
+        socket.send(JSON.stringify({ type: 'info', message: `Container is ${info.State.Status}.` }));
+        return;
+      }
+      const tty = Boolean(info.Config?.Tty);
+      const logStream = (await container.logs({
+        follow: true,
+        stdout: true,
+        stderr: true,
+        tail,
+        timestamps: true,
+      } as any)) as unknown as NodeJS.ReadableStream;
+      stream = logStream;
+
+      let buffer = Buffer.alloc(0);
+      const emit = (streamType: number, text: string) => {
+        if (socket.readyState !== 1) return;
+        for (const rawLine of text.split(/\r?\n/)) {
+          if (!rawLine) continue;
+          const m = rawLine.match(/^(\d{4}-\d{2}-\d{2}T[\d:.]+Z)\s?(.*)$/);
+          const ts = m ? m[1] : new Date().toISOString();
+          const line = m ? m[2] : rawLine;
+          if (line.length === 0) continue;
+          socket.send(
+            JSON.stringify({ type: 'log', ts, line, stream: streamType === 2 ? 'stderr' : 'stdout' })
+          );
+        }
+      };
+      logStream.on('data', (chunk: Buffer) => {
+        if (tty) {
+          emit(1, chunk.toString('utf8'));
+          return;
+        }
+        buffer = Buffer.concat([buffer, chunk]);
+        while (buffer.length >= 8) {
+          const streamType = buffer[0];
+          const size = buffer.readUInt32BE(4);
+          if (buffer.length < 8 + size) break;
+          const payload = buffer.subarray(8, 8 + size).toString('utf8');
+          buffer = buffer.subarray(8 + size);
+          emit(streamType, payload);
+        }
+      });
+      logStream.on('error', () => {
+        /* container stopped */
+      });
+      logStream.on('end', () => {
+        if (socket.readyState === 1) {
+          socket.send(JSON.stringify({ type: 'info', message: 'Log stream ended.' }));
+        }
+      });
+      await query(
+        `UPDATE deployments SET status = CASE WHEN status = 'stopped' THEN status ELSE status END WHERE id = $1`,
+        [dep.id]
+      );
+    } catch (err: any) {
+      try {
+        socket.send(JSON.stringify({ type: 'error', message: err.message }));
+      } catch {
+        /* closed */
+      }
+    }
+    socket.on('close', () => {
+      try {
+        (stream as any)?.destroy?.();
+      } catch {
+        /* ignore */
+      }
+    });
+  });
+
+  // ---- static web UI (production build) ----
+  const indexHtml = `${config.webDist}/index.html`;
+  if (config.serveWeb && fs.existsSync(indexHtml)) {
+    await app.register(fastifyStatic, { root: config.webDist, wildcard: false });
+    app.setNotFoundHandler((req, reply) => {
+      const url = req.raw.url || '';
+      if (url.startsWith('/api/') || url.startsWith('/ws/')) {
+        return reply.code(404).send({ error: 'Not found' });
+      }
+      if (req.method === 'GET') return reply.type('text/html').sendFile('index.html');
+      return reply.code(404).send({ error: 'Not found' });
+    });
+  }
+
+  await app.listen({ port: config.port, host: config.host });
+  console.log(`[api] listening on http://${config.host}:${config.port}`);
+}
+
+main().catch((err) => {
+  console.error('[api] fatal:', err);
+  process.exit(1);
+});

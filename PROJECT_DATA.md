@@ -1,0 +1,258 @@
+# PROJECT_DATA.md — RailClone (Self-Hosted Railway Clone)
+
+> Single source of truth for this project. **Read this file first after any session reset.**
+> Update this file immediately after every completed sub-task or phase.
+> Last updated: 2026-12-25 14:20 UTC (session 1)
+
+---
+
+## 1. Project Overview & Goal
+
+**RailClone** is a self-hosted Docker deployment and orchestration platform (PaaS) that replicates
+Railway.app's core architecture, workflows, and user experience.
+
+**Target Railway parity (core):**
+- Workspace → Project → Environment (Production / Staging) → Services / Databases / Volumes / Shared Variables.
+- Infinite node-based dark-mode architecture canvas with live status badges and dependency edges.
+- Service inspector drawer with **Deployments**, **Variables**, **Metrics**, **Settings** tabs.
+- Global command palette (`Ctrl/Cmd + K`) to add services, databases, and switch environments.
+- Deploy from Git repos (public/private, webhook auto-deploy on push) and pre-built Docker images.
+- Explicit `Dockerfile` builds and zero-config **Nixpacks** builds, queued asynchronously (Redis + BullMQ).
+- Docker Engine API orchestration: deploy, redeploy, stop, restart, remove, rollback.
+- Health-check-gated zero-downtime deployments; persistent volumes; CPU/RAM limits.
+- Dynamic reverse proxy (Traefik) with auto-generated subdomains + custom domains + Let's Encrypt SSL.
+- Isolated per-environment Docker network with internal DNS aliases (`<service>.railway.internal`).
+- Encrypted environment variables (service + shared), bulk `.env` editor, `${{Service.VAR}}` reference resolver.
+- One-click DB templates: PostgreSQL, Redis, MySQL, MongoDB.
+- Live build + runtime log streaming (WebSocket) and live CPU / Memory / Network charts.
+- One-command self-hosting (`docker-compose.yml` + install script + docs).
+
+**Current status:** All core slices are built. The backend/API smoke suite passes **19/19** against
+real Docker containers. The self-host image builds and runs. The UI was verified in headless Chromium
+(Playwright): login, dashboard, canvas, palette, inspector tabs, logs modal — 0 console errors.
+Screenshots are in `docs/screenshots/`. Remaining unverified items: real Nixpacks build (sandbox
+blocks Nix; fallback works), real Let's Encrypt issuance, full `./install.sh` on a clean host — see §5.
+
+---
+
+## 2. Reverse-Engineered Spec Summary (Phase 1)
+
+> The `reverse engineer anything` skill is **not installed** in this environment. Phase 1 was done
+> from Railway's public docs/philosophy (docs.railway.com/platform/the-basics, /platform/philosophy,
+> /environments, /networking/private-networking/how-it-works, /observability, railpack.com/architecture,
+> blog.railway.com "Introducing Railpack").
+
+### 2.1 Core mental model & hierarchy
+- **Workspace** (account/team) → **Project** → **Environment** (default `production`, plus e.g. `staging`, PR envs).
+- A **project** is a capsule for composing infrastructure; services in a project are auto-joined to a private network scoped to that project.
+- **Service** = a deployment target for a source (Git repo or Docker image). Changes to a service are scoped to one environment.
+- **Databases** are just services: an image + a mounted volume on a host. **Cron** jobs are containers run on a schedule.
+- **Environments** are isolated instances of the same service graph (independent variables, deployments, domains).
+- **Shared variables** exist at project/environment scope; service variables can reference shared and other services' variables.
+
+### 2.2 UX & visual canvas
+- Dark, minimal, keyboard-first UI. Center = infinite canvas (nodes = services, edges = dependencies).
+- Each service card shows: icon, name, source, live status badge (Building / Deploying / Active / Crashed / Stopped), and a quick action menu.
+- Edges are user-drawn logical dependencies (and roughly mirror network references).
+- Clicking a card opens a right-side inspector with tabs: **Deployments** (history + rollback + logs), **Variables** (key/value + raw .env), **Metrics** (CPU/RAM/network), **Settings** (source, build, networking, resources, volumes, danger zone).
+- Project header: project switcher, environment switcher, "New service" / command palette (`Cmd/Ctrl+K`), deployment status summary.
+- Deployment timeline per service: each deployment is a row with status, commit, time, actions (view logs, redeploy, rollback).
+
+### 2.3 Build pipeline
+- Source ingestion: Git (GitHub App / deploy key) or pre-built image; `railway up` uploads an archive.
+- Build layer: **Railpack** (successor of Nixpacks) analyses the code, creates a build plan (steps, caches, inputs), turns it into BuildKit LLB and builds an optimized image. Dockerfile builds are linear and explicit.
+- Runner flow: clone repo at commit → detect Dockerfile vs auto-build (analyze) → build image tagged per deployment → push/store to image registry → hand off to deployment layer.
+- Image tagging: immutable per-deployment tag (we use local Docker images `railclone/<service>:<deploy-id>`; no external registry needed; previous tags retained for instant rollback).
+
+### 2.4 Runtime & orchestration
+- Build layer output (image) is pulled and run as containers in the deployment layer.
+- Lifecycle: build → start new container → health check → switch traffic → stop/remove old container (zero-downtime). Failed health check keeps old version live.
+- Restart policies (always / on-failure with limits), resource caps (CPU + memory), persistent volumes mounted at configurable mount paths.
+- Rollback = redeploy a previous image tag (deployments keep their image tag).
+
+### 2.5 Networking & routing
+- **Routing layer** maintained by Railway: routes public requests into running containers and provides private networks.
+- **Private networking**: WireGuard mesh between services in a project/environment; internal DNS `<service>.railway.internal` resolves to the service's internal address; isolation at project + environment level; TCP/UDP/HTTP all allowed.
+- **Public networking**: public domain per service (auto-generated) + custom domains, TLS via Let's Encrypt, protocol/port detection from the container.
+- **Our implementation**: Docker bridge network per environment `railway-<envId>`; containers get network alias `<service>.railway.internal` (plus short name); Traefik v3 container on the shared `railcore` network discovers services via Docker provider labels (Host rule + server port) and proxies to container IPs across networks.
+
+### 2.6 Observability
+- Streaming build logs (`build_logs`) and runtime stdout/stderr (`logs`), searchable, timestamped, level-highlighted; metrics (CPU, memory, disk, network) per replica; traces via OpenTelemetry at the edge.
+- Deployment timeline + one-click rollback. Railway exposes RailQL for querying; we keep simple REST + WebSocket streams.
+- **Our implementation**: build logs streamed from Docker build/nixpacks/git output into Redis pub/sub + DB; runtime logs pumped per container from Docker logs API; WS endpoints for live tail; metrics sampled from Docker stats API.
+
+### 2.7 Parity decisions (explicit scope cuts)
+- Single-user admin (password auth) instead of multi-tenant workspace/RBAC.
+- Local Docker image store instead of an OCI registry push.
+- Traefik Docker provider instead of a custom edge/WireGuard mesh (Docker bridge isolation gives the private network).
+- No RailQL/tracing/PR environments/cron in this version (documented as future work).
+
+---
+
+## 3. System Architecture & Tech Stack
+
+**Final stack choice (pragmatic monorepo):**
+
+| Layer | Choice |
+|---|---|
+| Web UI | **Vite + React 18 + TypeScript + Tailwind CSS + React Flow (@xyflow/react)** — lighter than Next.js for this disk-constrained env and purely client-side (no SSR needed) |
+| API | **Node.js 24 + TypeScript + Fastify 5** + `@fastify/websocket`, `@fastify/static`, `@fastify/cookie`, `@fastify/cors`, `dockerode`, `bullmq`, `ioredis`, `pg`, `zod` |
+| Worker | `apps/api/src/worker.ts` (BullMQ worker for builds/deploys), run as its own process |
+| State DB | **PostgreSQL 16** (control-plane state) |
+| Queue / pub-sub | **Redis 7** (BullMQ queue + log/pub-sub channels) |
+| Orchestration | **Docker Engine API** via `dockerode` (no shell-out except git, nixpacks) |
+| Builder | Explicit **Dockerfile** (`dockerode.buildImage`) or zero-config **Nixpacks** CLI (`nixpacks build`), with built-in zero-config Dockerfile fallback (Node / Python / Go / static) |
+| Reverse proxy | **Traefik v3** (Docker provider labels, entrypoint `web` on host 8080, optional `websecure` + ACME resolver `le`) |
+| Private network | Per-environment Docker bridge network `railway-<envId>`, alias `<service>.railway.internal` |
+| Secrets | AES-256-GCM (`APP_ENCRYPTION_KEY`) for variable values; HMAC session cookie (`SESSION_SECRET`) |
+| Self-host | Root `Dockerfile` (single image), `docker-compose.yml`, `install.sh`, `.env.example`, `README.md` |
+
+**Repo layout:**
+```
+/home/codespace/Dockyard
+├── PROJECT_DATA.md
+├── Dockerfile                # multi-stage image: build web+api -> runtime (node:20-alpine + git + nixpacks)
+├── docker-compose.yml        # self-host stack (api, worker, postgres, redis, traefik)
+├── install.sh                # one-command setup (secrets, compose up, health wait, summary)
+├── .env.example
+├── README.md
+├── scripts/smoke.mjs         # 19-check end-to-end API/Docker/Traefik test
+├── package.json              # npm workspaces + scripts (dev, build, typecheck, start, worker:start)
+├── apps/
+│   ├── api/
+│   │   ├── src/index.ts      # Fastify server, auth gate, WS log streams, static web serving
+│   │   ├── src/worker.ts     # BullMQ worker (deploy jobs, 300s hard timeout, crash-safe)
+│   │   ├── src/config.ts, db.ts (embedded schema)
+│   │   ├── src/lib/          # crypto, redis, docker (run/health/traefik labels), vars, deploy
+│   │   └── src/routes/       # auth, projects, services, variables, volumes(+domains), templates, webhooks, edges
+│   └── web/
+│       └── src/              # App, pages (Login, Dashboard, Project), components (Inspector, LogsModal,
+│                             # CommandPalette, NewServiceModal, Sparkline), api.ts, types.ts
+└── packages/shared/          # plain ESM helpers shared by api+web: variable resolver, .env parser,
+                              # name/host helpers (no build step; .d.ts included)
+```
+
+**Control-plane DB schema (PostgreSQL, applied idempotently at API/worker start):**
+- `projects(id, name, created_at)`
+- `environments(id, project_id, name, is_default, created_at)` — default `production`
+- `services(id, project_id, name, source_type[repo|image], repo_url, branch, dockerfile_path, image, start_command, build_command, port, healthcheck_path, check_type[http|tcp|none], cpu_limit numeric, memory_limit int MB, public_networking bool, auto_deploy bool, webhook_secret, host_port int, pos_x, pos_y, created_at, updated_at)`
+- `edges(id, environment_id, source_service_id, target_service_id, created_at)` unique per triple
+- `deployments(id, service_id, environment_id, status[queued|building|deploying|active|failed|crashed|stopped|removed|rolled_back], image_tag, container_id, container_name, commit_sha, commit_message, error, created_at, started_at, finished_at)`
+- `variables(id, environment_id, service_id NULL=shared, key, value_enc, created_at, updated_at)` unique on (env, coalesce(service), key)
+- `login_events(id, username, ip, success, created_at)` — login audit; latest success drives "last login"
+- `volumes(id, service_id, environment_id, name, docker_name, mount_path, created_at)`
+- `domains(id, service_id, environment_id, host, is_generated, created_at)` unique per (env, host); host uniqueness enforced globally in code
+- `build_logs(id bigserial, deployment_id, message, created_at)`
+
+**Orchestration model (as built):**
+- One active container per service per environment. Container name `railclone-<serviceName>-<deployId[:8]>`; labels `railclone.*` for discovery.
+- Container joins env network `railway-<envId>` with aliases `<service>.railway.internal` + `<service>`. Public services are also attached to `railcore` (Traefik network) and get labels: router `rc-<serviceId>-<envId>` Host rule, service port, entrypoint `web` (or `websecure` + TLS resolver `le` when `ACME_ENABLED=true && ACME_EMAIL`).
+- Non-public (TCP/DB) services publish a random host port (`PortBindings` with empty HostPort) recorded in `services.host_port`.
+- Health gate: if image defines Docker HEALTHCHECK, wait for `healthy`; else HTTP GET `healthcheck_path` (<500) or TCP connect on auto-detected port; 90s timeout. On pass → remove previous containers → mark old deployments `stopped` → new deployment `active`. On failure → remove new container, mark deployment `failed`, old container stays live.
+- Build job payload `{deploymentId, skipBuild}`. Worker: clone (depth 1) → Dockerfile (`docker.buildImage` over `tar-fs`) or Nixpacks (`nixpacks build <dir> --name <tag>`, fallback to generated Dockerfile if Nixpacks fails) → env resolution → startContainer → swap → active. Build dir removed after job.
+- Load-bearing fix: `detectImagePort('')` must return null (Docker daemon 301-redirects `//` paths; docker-modem then tries host `images`).
+- Log channels: `rc:build:<deploymentId>` (build lines, via Redis pub/sub) and `/ws/logs/:serviceId` (direct `docker logs -f` follow from DB active container, with demux + timestamps).
+- Auto domains: `<name>.<base>` for `production`, `<name>-<env>.<base>` otherwise; if taken, `<name>-<deployId4>.<base>`; checked globally across all environments/projects.
+- Metrics: `docker.getContainer(active).stats({stream:false})` → CPU %, memory used/limit, network rx/tx totals.
+
+**Self-host compose (as built):** `postgres`, `redis`, `traefik` (ports `${PUBLIC_PROXY_PORT:-8080}:80`, `${PUBLIC_PROXY_HTTPS_PORT:-8443}:443`, socket ro, ACME flags always present, `railcore` network), `api` (build ., `node apps/api/dist/index.js`, port `${API_PORT:-4000}:4000`, socket rw), `worker` (same image, `node apps/api/dist/worker.js`, socket rw). Both app services share network `railcore` (name pinned) and env anchors.
+
+---
+
+## 4. Master Task Checklist
+
+### Phase 1 — Reverse-engineer Railway
+- [x] 1.1 Draft full blueprint in PROJECT_DATA.md (2026-12-25)
+- [x] 1.2 Record reverse-engineered spec (docs + Railpack overview) in PROJECT_DATA.md — skill not installed; used public docs via web search (2026-12-25)
+- [x] 1.3 Choose stack and schema and document (2026-12-25)
+
+### Phase 2 — Environment & Slice 1 (foundation)
+- [x] 2.1 Relocate Docker data-root to `/tmp` (2026-12-25 11:10 — `/` had 760 MB free, `/tmp` 40 GB; also fixed default ACL issue, see §5)
+- [x] 2.2 Start Postgres + Redis + Traefik control-plane containers (2026-12-25 11:10, recreated 11:46 after sandbox fix)
+- [x] 2.3 Monorepo scaffold (root package.json workspaces, apps/api, apps/web, packages/shared) (2026-12-25 11:12)
+- [x] 2.4 DB schema + idempotent init at startup (2026-12-25 11:13)
+- [x] 2.5 Docker Engine connection lib + network/volume helpers (2026-12-25 11:17)
+- [x] 2.6 Basic container start/stop/remove API + `/api/health` (2026-12-25 11:20)
+- [x] 2.7 Verified Slice 1: `GET /api/health` → `{ok:true, postgres:ok, docker:ok, redis:ok}` (2026-12-25 11:22)
+
+### Phase 3 — Slice 2 (build queue + logs)
+- [x] 3.1 Projects / environments / services CRUD API (2026-12-25 11:24)
+- [x] 3.2 BullMQ build queue + worker (git clone, Dockerfile build via dockerode, Nixpacks CLI + fallback) (2026-12-25 11:24)
+- [x] 3.3 Deployment records + status transitions + build log capture (DB + Redis pub/sub) (2026-12-25 11:24)
+- [x] 3.4 WebSocket log streaming: `/ws/build/:deploymentId` (history + live) and `/ws/logs/:serviceId` (docker logs follow, demux, timestamps) (2026-12-25 11:26)
+- [x] 3.5 Install Nixpacks CLI 1.41.0 (2026-12-25 11:08); Nixpacks attempted first, fails in this nested sandbox → built-in zero-config Dockerfile builder fallback works (verified Node app; see §5)
+- [x] 3.6 Verified Slice 2: image deploy (traefik/whoami), Dockerfile repo build, zero-config Node repo build, live logs (2026-12-25 12:04, smoke 19/19)
+
+### Phase 4 — Slice 3 (networking, env vars)
+- [x] 4.1 Per-environment Docker network `railway-<envId>` + `*.railway.internal` aliases (2026-12-25 11:26)
+- [x] 4.2 Traefik dynamic labels + auto subdomains (globally unique) + custom domains + ACME-conditional TLS labels (2026-12-25 11:26)
+- [x] 4.3 AES-256-GCM encrypted variables (service + shared) + bulk `.env` API (2026-12-25 11:28)
+- [x] 4.4 `${{Service.VAR}}` / `${{shared.VAR}}` resolver: recursive, cycle detection, platform vars, lenient preview mode (2026-12-25 11:28)
+- [x] 4.5 Zero-downtime health-gated swap + rollback + stop/restart (2026-12-25 11:28)
+- [x] 4.6 Verified Slice 3: client container reached `whoami.railway.internal`; Traefik served `whoami.up.local` and `client.up.local`; env refs resolved (`from-whoami + hello-from-shared`); volume persisted across redeploy; rollback active (2026-12-25 12:04, smoke 19/19)
+
+### Phase 5 — Slice 4 (UI)
+- [x] 5.1 Web scaffold: Vite React Tailwind dark theme, API client, routing (2026-12-25 11:58)
+- [x] 5.2 Projects dashboard + create/delete + status cards (2026-12-25 12:00)
+- [x] 5.3 React Flow canvas: service nodes, status badges, auto domains, edges (connect/delete), drag position persist, empty state (2026-12-25 12:02)
+- [x] 5.4 Service inspector tabs: Deployments (logs/rollback), Variables (KV + raw .env + shared + resolved preview), Metrics (CPU/mem/net charts), Settings (source, build, networking/domains/webhook, volumes, danger) (2026-12-25 12:02)
+- [x] 5.5 Live log viewer modal (build + runtime, search, follow, timestamps, level colors) (2026-12-25 11:58)
+- [x] 5.6 Command palette (`Ctrl/Cmd+K`): add image/repo service, DB templates, switch/create env, navigate (2026-12-25 12:00)
+- [x] 5.7 Web typecheck + production build passed (`tsc -b`, `vite build`, dist 480 KB); served by API with SPA fallback (`/` → 200 HTML, `/projects/abc` → 200) (2026-12-25 12:03, 12:12)
+- [x] 5.8 Browser visual check — **done** with Playwright Chromium (2026-12-25 12:19): login → dashboard → new project (empty state) → palette adds PostgreSQL template → modal adds whoami image service → both Active on canvas → inspector Deployments/Variables/Metrics/Settings tabs → build logs modal; **0 console/page errors**. Screenshots saved in `docs/screenshots/`. Polish done from the review: grid placement for new nodes (no overlap), removed white input focus outline; palette verified (`Ctrl+K` opens).
+
+### Phase 6 — Slice 5 (templates, volumes, metrics, webhooks)
+- [x] 6.1 DB templates: PostgreSQL, Redis, MySQL, MongoDB — each deployed ACTIVE with volume, creds, internal URL, random external TCP port (2026-12-25 12:14; postgres also queried via psql on env network)
+- [x] 6.2 Persistent volumes CRUD + ensureVolume on deploy; survives redeploy verified (2026-12-25 12:04)
+- [x] 6.3 Resource limits (CPU/memory) applied — verified `Memory=268435456`, `NanoCpus=500000000` (2026-12-25 12:04)
+- [x] 6.4 Metrics API from Docker stats + live charts data (verified metrics `running=true`, mem 13 MB; UI chart component built) (2026-12-25 12:04)
+- [x] 6.5 GitHub webhook endpoint with HMAC signature check + branch/repo matching + auto-deploy; verified: bad sig 401, ping → pong, valid push → deployment created, wrong branch ignored (2026-12-25 12:11)
+- [x] 6.6 Verified Slice 5 end-to-end (smoke 19/19 + template & webhook checks) (2026-12-25 12:14)
+
+### Phase 7 — Slice 6 (self-hosting + docs)
+- [x] 7.1 Root `docker-compose.yml` (api, worker, postgres, redis, traefik; validated with `docker compose config -q`) (2026-12-25 12:09)
+- [x] 7.2 Root `Dockerfile` (multi-stage, built OK: `railclone:test` 538 MB) + `install.sh` (syntax OK, executable) + `.env.example` (2026-12-25 12:12)
+- [x] 7.3 `README.md` (architecture, quickstart, usage, DNS/ACME, DBs, variables, webhooks, rollback, config table, dev, security, limitations) (2026-12-25 12:13)
+- [x] 7.4 Verified production image: `railclone:test` container connected to control plane → `/api/health` ok, `/` 200 HTML, `/projects/abc` 200 (SPA fallback), unauth `/api/projects` 401 (2026-12-25 12:12)
+- [x] 7.5 Final smoke rerun: **19/19 checks passed** (2026-12-25 12:04)
+- [ ] 7.6 Full `./install.sh` on a clean host with fresh compose project — **not run here** (would conflict with the live dev control-plane containers on ports 4000/5432/6379/8080). Compose file validated and the image was verified separately against the same control plane.
+
+---
+
+## 5. Known Issues & Decisions Log
+
+- **2026-12-25 — Skill missing:** `reverse engineer anything` skill not installed; used Railway docs + Railpack docs via web search instead. Documented in §2.
+- **2026-12-25 — Disk constraint:** `/` overlay had only ~760 MB free; `/tmp` is a 44 GB disk. All Docker images/volumes live under a relocated Docker data-root in `/tmp/docker-data`; containerd root is `/tmp/containerd-data`; npm cache is `/tmp/npm-cache`. The regenerable `~/.cache/copilot` (2.4 GB) was moved to `/tmp/codespace-cache-copilot` with a symlink (nothing deleted). JS deps kept lean (Vite instead of Next.js; root node_modules ~217 MB).
+- **2026-12-25 — Sandbox ACL bug (root cause of several failures):** `/tmp` has a default ACL (`other::rw-`, no execute for others). Directories created under `/tmp` by containerd inherited it, so non-root container users (Postgres `gosu postgres`, Nix build users) got `EACCES` traversing the container rootfs → `exec: "/usr/local/bin/docker-entrypoint.sh": stat ... permission denied` and Nix `Permission denied`. Fixed by clearing ACLs on `/tmp/containerd-data` and `/tmp/docker-data` (`setfacl -R -b`, `-d -b`) and `chmod -R o+rX`. Note: this is a codespace environment quirk, not a RailClone bug.
+- **2026-12-25 — Nixpacks inside nested Docker:** Nixpacks generates a Nix-based Dockerfile; inside this nested sandbox the Nix store executables still fail (`nix-env` permission denied / cannot exec `/nix/store/.../bash`). Decision: worker always tries Nixpacks first, logs the failure, then falls back to a **built-in zero-config Dockerfile generator** (Node, Python, Go, static). Verified working for a Node app. On a normal Docker host Nixpacks is expected to work; `NIXPACKS_DISABLE=1` skips it. **Not verified:** successful Nixpacks build (could not make Nix build work in this sandbox).
+- **2026-12-25 — dockerode empty image 301 crash:** `detectImagePort('')` (called for repo services without `image`) hit `GET /images//json`; Docker redirected `//` with 301, docker-modem's redirect logic resolved the Location to hostname `images` and emitted an unhandled `error` event, killing API/worker. Fixed: `detectImagePort` returns `null` for empty images; API and worker also install `uncaughtException`/`unhandledRejection` handlers (log, keep running), worker jobs have a 300 s hard timeout that marks the deployment failed.
+- **2026-12-25 — Shared env was wiped once during debugging:** when containerd data was reset to fix the ACL issue, old containers were broken and removed (control-plane volumes persisted). Control-plane and smoke data were recreated. No user data existed.
+- **2026-12-25 — Auto-domain uniqueness:** generated hostnames collided across projects (`client.up.local` in two projects → Traefik load-balanced between them). Fixed by checking host uniqueness globally and adding a deploy-id suffix on clash; custom domain add also checks globally. Smoke now derives the actual host from the API instead of hardcoding.
+- **2026-12-25 — Traefik reload lag:** after a container swap, Traefik takes ~1–2 s to reload Docker-provider config; routes can briefly 404. Smoke retries proxy requests; zero response errors were observed after the retry window.
+- **2026-12-25 — No external registry:** built images tagged locally `railclone/<service>:<deployId12>`; rollback uses retained local tags. Local images accumulate (no GC job yet).
+- **2026-12-25 — Traefik HTTPS/ACME:** local dev uses HTTP on port 8080 with Host headers (`*.up.local`). Compose always configures an ACME resolver (`le`) and maps 8443→443; routers get TLS labels only when `ACME_ENABLED=true` and `ACME_EMAIL` is set. **Not verified:** an actual Let's Encrypt issuance (needs public DNS).
+- **2026-12-25 — Private networking:** Docker bridge per environment + embedded DNS aliases instead of WireGuard mesh; gives the same developer-facing `<service>.railway.internal` name. Verified from inside a container via `psql` over the env network and from the client app fetching whoami.
+- **2026-12-25 — Auth:** single admin password (`ADMIN_PASSWORD`, default `railway`) with signed HTTP-only cookie (`SESSION_SECRET`); API gate on all `/api/*` except health, login/logout, webhooks. No multi-user RBAC.
+- **2026-12-25 — Script-entrypoint wrapper:** `startContainer` inspects the image and wraps shell-script entrypoints (`*.sh`) as `sh -c 'exec <entrypoint> <cmd>'`; harmless on normal hosts, helps in restricted runtimes. Container entrypoint values are preserved.
+- **2026-12-25 — Webhook secret storage:** `webhook_secret` exists in the schema/API logic but has no UI editor; set it in Postgres (`services.webhook_secret`). Verification done by setting it directly in DB and sending signed requests.
+- **2026-12-25 — UI verified in headless Chromium:** Playwright 1.49 + Chromium (browsers under `/tmp/pw-browsers`, test scripts in `/tmp/uitest`, not part of the repo). Walkthrough passed with 0 console errors; screenshots copied to `docs/screenshots/` (dashboard, canvas, inspector deployments/variables/metrics/settings, build logs). Two UI polish fixes came out of the review: new nodes are placed on a grid (310×180) instead of random positions, and default input focus outlines were replaced with a soft brand focus ring.
+- **2026-12-25 — Static assets registered at API startup:** `@fastify/static` with `wildcard:false` registers the built asset files that exist when the API starts. Rebuilding the web app (new hashed filenames) while the API is running gives 404s until the API restarts. In production the container restarts with the new image, so no change was needed; in dev restart the API after `npm run build -w apps/web`.
+- **2026-12-25 — First canvas screenshot briefly showed only one node:** React Flow `fitView` ran on the initial single node; positions were correct (verified in DB and node bounding boxes). After a reload both nodes render side by side (see `docs/screenshots/canvas.png`). Not changed (fitView on init is intended); revisit if new nodes land outside the viewport on large graphs.
+- **2026-12-25 — Dev background processes:** API (`npm run dev -w apps/api`), worker (`npm run worker -w apps/api`), and control-plane containers (`rail-postgres`, `rail-redis`, `rail-traefik`) were running at the end of this session. The Docker daemon was restarted manually with `dockerd --data-root /tmp/docker-data --containerd /run/containerd/containerd.sock` (containerd config root `/tmp/containerd-data`).
+- **2026-12-25 — Live demo on the Simular cloud box:** connected to `https://mcp.box.simular.ai/mcp` (JSON-RPC over HTTP with bearer token; small helper `/tmp/mcpcall.mjs`, session in `/tmp/mcp-session`). Box `cb-3f66a024bf4c` (Ubuntu 24.04 desktop, Google Chrome). Exposed the local dev API through a temporary `cloudflared` quick tunnel (`https://developments-earl-guitars-understand.trycloudflare.com`, now stopped) and drove real Chrome on the box: login → dashboard → `ui-demo-81697` canvas (postgres + whoami Active) → whoami inspector → Variables → Metrics (live samples, 13 points, network spikes) → build logs → Runtime logs (WebSocket stream: `Starting up on port 80`). 0 page errors. Proof screenshots: `docs/screenshots/box-*.webp`. The tunnel was closed after the demo because the dev login password is the default `railway`; restart `cloudflared tunnel --url http://localhost:4000 --no-autoupdate` to repeat. A stray desktop click hit Chrome's address bar once (desktop coordinates are 1024×640 screenshots; use `browser_*` tools for page clicks).
+- **2026-12-25 — UI redesign to match Railway (user feedback: old UI was not close to Railway):**
+  - Tokens now follow Railway's published design system (`railway.com/design/color`): background `#13111c`, secondary `#181622`, cards `#1c1a28`, borders `#2a2735`/`#33323e`, text `#f7f7f8`/`#a1a0ab`, brand purple `#853bce` (`brand-500`) with `#a667e4`/`#bf93ec` accents, and Railway functional greens/yellows/blues/reds (`ok-*`, `warn-*`, `info-*`, `err-*`). Inter + JetBrains Mono are loaded from Google Fonts with system fallback.
+  - **Login:** centered dark card, white rounded-square RailClone mark, "Login to RailClone", 13px controls, purple full-width button.
+  - **Dashboard:** new 2026-style left sidebar (RailClone workspace + Projects / New project + Admin footer with sign out), `Projects` heading with purple `New Project` button and inline create form, project cards in `#181622` with status footer and hover lift (no borders on hover tint only, Railway style).
+  - **Canvas:** 52px top bar (white logo mark + project name, flat environment dropdown, `+ Env`, `Quick actions ⌘K`, purple-tinted `+ New` button); violet-black `.canvas-surface` with faint dot grid; React Flow controls moved top-left; service cards rebuilt like Railway: 268px `#181622` cards, 28px icon tile, 14px semibold name, muted subline (domain / TCP port / internal host), footer line with status icon (green check = active, amber spinning loader = building/deploying, red X = failed, moon = stopped) and "N ago via Docker Image/GitHub"; selected card has a 1px purple ring; edges are dashed grey with arrowheads and turn purple when selected; handles appear on hover.
+  - **Inspector:** right-side drawer (560px, `#100e18`) with 19px title, inline status badge, purple Redeploy, outlined Restart/Stop/Logs, large tab row with white 2px underline, card-based sections, Railway chart cards (highlighted value, legend dot, dashed gridlines, gradient area line chart), form fields with 12px labels and dark `#1c1a28` inputs, danger zone in muted red.
+  - **Modals/palette/logs:** dark `#181622` rounded-xl dialogs, purple primary buttons, segmented tabs, JetBrains Mono log pane on `#0b0a11`. New service modal now closes on Escape.
+  - **Bug fixes found while re-verifying:** `GET /api/services/:id` now returns `internalUrl` and `port` (Settings → Networking → Private was blank because only the canvas endpoint computed it); build logs no longer duplicate (LogsModal fetched REST history and then the WS replayed the same history — the modal now uses only the WS replay); default input focus ring removed globally so the palette/inputs use border focus only.
+  - **Verified** in headless Chromium at 1440×900: login → dashboard → inline create project → empty canvas "Add a service" panel → open `ui-demo-81697` → canvas (2 Active nodes) → inspector Deployments/Variables/Metrics (live samples)/Settings (Private URL now visible) → build logs (9 unique lines, no duplicates) → palette → new service modal; **0 console/page errors**. Screenshots in `docs/screenshots/` (`login.png`, `dashboard.png`, `canvas.png`, `empty-canvas.png`, `inspector-*.png`, `build-logs.png`, `palette.png`, `new-service.png`); README updated. The `box-*.webp` screenshots show the earlier design and were not re-captured after the redesign.
+- **2026-12-25 — External Postgres + .env loading + login + Cloudflare Tunnel:**
+  - `apps/api/src/config.ts` now loads `.env` (cwd or repo root, via shared `parseEnvFile`) without overriding real env vars. Compose passes `DATABASE_URL` from `.env`; the bundled `postgres` service moved behind the `local-db` profile, and `install.sh` uses that profile only when `DATABASE_URL` is empty. `initDb()` retries for up to 30 s so an external DB can start slowly.
+  - Login now needs `ADMIN_USERNAME` + `ADMIN_PASSWORD` from `.env`, compared in constant time. No password is stored in the DB. Each attempt is written to `login_events`; `/api/auth/login` and `/api/auth/me` return the last successful login, and the dashboard sidebar shows `Last login <time>`. Login page has username + password fields. `scripts/smoke.mjs` updated for the new body and checks wrong username and last-login recording.
+  - AES-256-GCM (key derived from `APP_ENCRYPTION_KEY`) now covers environment variables and webhook secrets. `PATCH /api/services/:id` accepts `webhookSecret` (stored encrypted); webhook verification decrypts it, and old plaintext secrets still verify. Service responses no longer return the stored secret (only `hasWebhookSecret`).
+  - Cloudflare Tunnel: `CLOUDFLARE_TUNNEL_TOKEN` in `.env` makes the API start/reuse a `railclone-cloudflared` container (`cloudflare/cloudflared:latest`, `tunnel --no-autoupdate run`, `TUNNEL_TOKEN` env) on the `railcore` network, with a 30 s watchdog; `/api/health` reports `cloudflareTunnel` (`disabled|running|stopped|missing|error`). Public hostnames are configured in the Cloudflare Zero Trust dashboard to `http://traefik:80` (compose) or `http://rail-traefik:80` (local dev). Token changes replace the container.
+  - **Verified:** API typecheck + web/API builds; `docker compose config` valid; `.env` auto-loading (`ADMIN_USERNAME`, `ADMIN_PASSWORD`, `DATABASE_URL`, `CLOUDFLARE_TUNNEL_TOKEN`) in a temp cwd; login with correct username+password (200), wrong username/password (401), `/api/auth/me` last login; encrypted webhook secret stored as `v1:` ciphertext in Postgres and not returned by GET/PATCH, bad signature 401, valid signature accepted; tunnel API on :4100 with a dummy token pulled `cloudflare/cloudflared:latest`, created and started `railclone-cloudflared` on `railcore`, `/api/health` reported `cloudflareTunnel: running` (bad token looped restarts as expected, container removed after test); Playwright headless login via new username+password form reached Dashboard with sidebar `admin` / `Last login 0s ago` (only console message was the expected 401 from the pre-login `/api/auth/me` check). **Not tested:** real Cloudflare Tunnel with a valid token and real external Postgres host (config path and loader verified only).
+- **2026-12-25 — Future work:** image GC, per-replica scaling, cron services, PR environments, actual ACME test, webhook secret UI, multi-user auth, remote builder nodes, OCI registry push.

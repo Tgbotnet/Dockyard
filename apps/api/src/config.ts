@@ -1,0 +1,50 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseEnvFile } from '@railclone/shared';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+
+// Load .env from the working directory or the repo root without overriding real env vars.
+function loadDotEnv(): void {
+  for (const file of [path.resolve(process.cwd(), '.env'), path.resolve(here, '../../../.env')]) {
+    try {
+      if (!fs.existsSync(file)) continue;
+      const parsed = parseEnvFile(fs.readFileSync(file, 'utf8'));
+      for (const [key, value] of Object.entries(parsed)) {
+        if (process.env[key] === undefined) process.env[key] = String(value);
+      }
+      return;
+    } catch {
+      /* ignore unreadable .env */
+    }
+  }
+}
+loadDotEnv();
+
+export const config = {
+  port: Number(process.env.PORT || 4000),
+  host: process.env.HOST || '0.0.0.0',
+  databaseUrl:
+    (process.env.DATABASE_URL || '').trim() ||
+    'postgres://railclone:railclone@localhost:5432/railclone',
+  redisUrl: process.env.REDIS_URL || 'redis://localhost:6379',
+  encryptionKey: process.env.APP_ENCRYPTION_KEY || 'railclone-dev-encryption-key-change-me',
+  adminUsername: process.env.ADMIN_USERNAME || 'admin',
+  adminPassword: process.env.ADMIN_PASSWORD || 'railway',
+  sessionSecret: process.env.SESSION_SECRET || 'railclone-dev-session-secret',
+  cloudflareTunnelToken: (process.env.CLOUDFLARE_TUNNEL_TOKEN || '').trim(),
+  cloudflareTunnelImage: process.env.CLOUDFLARE_TUNNEL_IMAGE || 'cloudflare/cloudflared:latest',
+  publicProxyPort: process.env.PUBLIC_PROXY_PORT || '8080',
+  publicBaseDomain: process.env.PUBLIC_BASE_DOMAIN || 'up.local',
+  traefikNetwork: process.env.TRAEFIK_NETWORK || 'railcore',
+  dockerSocket: process.env.DOCKER_SOCKET || '/var/run/docker.sock',
+  buildDir: process.env.BUILD_DIR || '/tmp/railclone-builds',
+  // In dev: apps/api/src -> apps/web/dist ; in prod: apps/api/dist -> apps/web/dist
+  webDist: process.env.WEB_DIST || path.resolve(here, '../../web/dist'),
+  serveWeb: process.env.SERVE_WEB !== 'false',
+  acmeEmail: process.env.ACME_EMAIL || '',
+  acmeEnabled: process.env.ACME_ENABLED === 'true',
+  githubToken: process.env.GITHUB_TOKEN || '',
+  publicHost: process.env.PUBLIC_HOST || 'localhost',
+};

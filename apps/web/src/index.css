@@ -1,0 +1,131 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  background: #13111c;
+  color: #f7f7f8;
+  font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #33323e transparent;
+}
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+*::-webkit-scrollbar-thumb {
+  background: #33323e;
+  border-radius: 8px;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: #545260;
+}
+
+/* Canvas surface: violet-black with a faint dot grid (Railway canvas). */
+.canvas-surface {
+  background-color: #0f0d17;
+  background-image: radial-gradient(rgba(255, 255, 255, 0.055) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
+.react-flow__background {
+  background-color: transparent !important;
+}
+.react-flow__renderer {
+  background: transparent !important;
+}
+.react-flow__node {
+  cursor: pointer;
+}
+.react-flow__controls {
+  border: 1px solid #2a2735;
+  border-radius: 8px;
+  overflow: hidden;
+  box-shadow: none;
+  background: #17151f;
+}
+.react-flow__controls-button {
+  background: #17151f;
+  border-bottom: 1px solid #2a2735;
+  border-right: none;
+  fill: #a1a0ab;
+  color: #a1a0ab;
+  width: 30px;
+  height: 30px;
+  padding: 7px;
+}
+.react-flow__controls-button:last-child {
+  border-bottom: none;
+}
+.react-flow__controls-button:hover {
+  background: #211f2d;
+  fill: #f7f7f8;
+}
+.react-flow__attribution {
+  display: none;
+}
+.react-flow__edge-path {
+  stroke-width: 1.5;
+}
+.react-flow__edge.selected .react-flow__edge-path {
+  stroke: #853bce !important;
+}
+.react-flow__handle {
+  width: 7px;
+  height: 7px;
+  background: #3a3648;
+  border: 1.5px solid #17151f;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+.react-flow__node:hover .react-flow__handle,
+.react-flow__node.selected .react-flow__handle,
+.react-flow__handle.connecting,
+.react-flow__handle.valid {
+  opacity: 1;
+}
+.react-flow__edge.updating-edge .react-flow__edge-path {
+  stroke: #853bce;
+}
+
+@keyframes pulse-dot {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+.status-pulse {
+  animation: pulse-dot 1.4s ease-in-out infinite;
+}
+
+@keyframes spin-slow {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.spin-slow {
+  animation: spin-slow 1.2s linear infinite;
+}
+
+input,
+textarea,
+select,
+button {
+  outline: none;
+}
+::selection {
+  background: rgba(133, 59, 206, 0.5);
+}
