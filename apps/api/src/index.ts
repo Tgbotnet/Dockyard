@@ -17,6 +17,7 @@ import { volumeRoutes } from './routes/volumes.js';
 import { templateRoutes } from './routes/templates.js';
 import { webhookRoutes } from './routes/webhooks.js';
 import { edgeRoutes } from './routes/edges.js';
+import { healthRoutes } from './routes/health.js';
 import { getTunnelStatus, startCloudflareTunnelWatchdog } from './lib/tunnel.js';
 
 const app = Fastify({ logger: { level: process.env.LOG_LEVEL || 'info' }, bodyLimit: 5 * 1024 * 1024 });
@@ -101,6 +102,7 @@ async function main() {
   await app.register(templateRoutes);
   await app.register(webhookRoutes);
   await app.register(edgeRoutes);
+  await app.register(healthRoutes);
 
   // ---- deployments ----
   app.get('/api/deployments/:id', async (req, reply) => {

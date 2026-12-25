@@ -4,6 +4,7 @@ import { api, ApiError } from './api';
 import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
 import ProjectPage from './pages/Project';
+import HealthPage from './pages/Health';
 import Logo from './components/Logo';
 
 export default function App() {
@@ -41,6 +42,7 @@ export default function App() {
   return (
     <Routes>
       <Route path="/" element={<Dashboard onLogout={() => setAuth('out')} />} />
+      <Route path="/health" element={<HealthPage onLogout={() => setAuth('out')} />} />
       <Route path="/projects/:id" element={<ProjectPage />} />
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>

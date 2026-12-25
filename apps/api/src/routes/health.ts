@@ -1,0 +1,212 @@
+import net from 'node:net';
+import type { FastifyInstance } from 'fastify';
+import { query, queryOne } from '../db.js';
+import { docker } from '../lib/docker.js';
+import { redis } from '../lib/redis.js';
+import { getTunnelStatus } from '../lib/tunnel.js';
+
+function tcpPing(host: string, port: number, timeoutMs = 800): Promise<{ ok: boolean; latencyMs: number | null }> {
+  return new Promise((resolve) => {
+    const started = Date.now();
+    const socket = net.createConnection({ host, port });
+    let done = false;
+    const finish = (ok: boolean) => {
+      if (done) return;
+      done = true;
+      socket.destroy();
+      resolve({ ok, latencyMs: ok ? Date.now() - started : null });
+    };
+    socket.setTimeout(timeoutMs, () => finish(false));
+    socket.once('connect', () => finish(true));
+    socket.once('error', () => finish(false));
+  });
+}
+
+function redisInfoMap(raw: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const line of raw.split(/\r?\n/)) {
+    const m = line.match(/^([^:#]+):(.+)$/);
+    if (m) out[m[1]] = m[2].trim();
+  }
+  return out;
+}
+
+function engineFor(image?: string | null, name?: string): string {
+  const s = `${image || ''} ${name || ''}`.toLowerCase();
+  if (s.includes('postgres')) return 'PostgreSQL';
+  if (s.includes('mysql') || s.includes('maria')) return 'MySQL';
+  if (s.includes('mongo')) return 'MongoDB';
+  if (s.includes('redis')) return 'Redis';
+  return 'Database';
+}
+
+export async function healthRoutes(app: FastifyInstance) {
+  // Detailed health for the control-plane database, Redis and every managed database service.
+  app.get('/api/health/databases', async () => {
+    // ---- Control-plane PostgreSQL ----
+    const pg: Record<string, any> = { status: 'error' };
+    try {
+      const t0 = Date.now();
+      const row = await queryOne(
+        `SELECT version() AS version,
+                pg_database_size(current_database()) AS size_bytes,
+                (SELECT count(*)::int FROM pg_stat_activity WHERE datname = current_database()) AS connections,
+                current_setting('max_connections')::int AS max_connections,
+                pg_postmaster_start_time() AS started_at`
+      );
+      pg.latencyMs = Date.now() - t0;
+      pg.status = 'ok';
+      pg.version = String(row?.version || '').split(' ').slice(0, 2).join(' ');
+      pg.sizeBytes = Number(row?.size_bytes || 0);
+      pg.connections = Number(row?.connections || 0);
+      pg.maxConnections = Number(row?.max_connections || 0);
+      pg.startedAt = row?.started_at;
+      const counts = await queryOne(
+        `SELECT (SELECT count(*)::int FROM projects) AS projects,
+                (SELECT count(*)::int FROM services) AS services,
+                (SELECT count(*)::int FROM deployments) AS deployments`
+      );
+      pg.counts = {
+        projects: Number(counts?.projects || 0),
+        services: Number(counts?.services || 0),
+        deployments: Number(counts?.deployments || 0),
+      };
+    } catch (err: any) {
+      pg.error = err?.message || String(err);
+    }
+
+    // ---- Control-plane Redis ----
+    const rd: Record<string, any> = { status: 'error' };
+    try {
+      const t0 = Date.now();
+      const pong = await redis.ping();
+      rd.latencyMs = Date.now() - t0;
+      rd.status = pong === 'PONG' ? 'ok' : 'error';
+      const info = redisInfoMap(await redis.info());
+      rd.version = info.redis_version || null;
+      rd.memoryUsed = info.used_memory_human || null;
+      rd.connectedClients = info.connected_clients ? Number(info.connected_clients) : null;
+      rd.uptimeSeconds = info.uptime_in_seconds ? Number(info.uptime_in_seconds) : null;
+    } catch (err: any) {
+      rd.error = err?.message || String(err);
+    }
+
+    // ---- Docker + tunnel ----
+    let dockerStatus = 'error';
+    let dockerError: string | undefined;
+    try {
+      dockerStatus = (await docker.ping()) ? 'ok' : 'error';
+    } catch (err: any) {
+      dockerError = err?.message || String(err);
+    }
+    let tunnel = 'unknown';
+    try {
+      tunnel = await getTunnelStatus();
+    } catch (err: any) {
+      tunnel = `error: ${err?.message || err}`;
+    }
+
+    // ---- Managed database services (templates use TCP health checks) ----
+    const rows = await query(
+      `SELECT s.id, s.name, s.image, s.port, s.host_port, s.public_networking,
+              p.id AS project_id, p.name AS project_name,
+              e.id AS environment_id, e.name AS environment_name, e.is_default,
+              d.id AS deployment_id, d.status AS deployment_status, d.container_id,
+              d.container_name, d.created_at AS deployment_created_at,
+              d.finished_at AS deployment_finished_at
+         FROM services s
+         JOIN projects p ON p.id = s.project_id
+         JOIN environments e ON e.project_id = p.id
+         LEFT JOIN LATERAL (
+           SELECT dd.* FROM deployments dd
+            WHERE dd.service_id = s.id AND dd.environment_id = e.id
+            ORDER BY dd.created_at DESC LIMIT 1
+         ) d ON true
+        WHERE s.check_type = 'tcp'
+        ORDER BY p.name ASC, s.name ASC, e.created_at ASC`
+    );
+
+    const databases = [];
+    for (const r of rows) {
+      let containerRunning = false;
+      let containerState: string | null = null;
+      let startedAt: string | null = null;
+      if (r.container_id) {
+        try {
+          const info = await docker.getContainer(r.container_id).inspect();
+          containerState = info.State?.Status || null;
+          containerRunning = Boolean(info.State?.Running);
+          startedAt = info.State?.StartedAt || null;
+        } catch {
+          containerState = 'missing';
+        }
+      }
+
+      // TCP probe the published host port (when the container is running).
+      let reachable: boolean | null = null;
+      let latencyMs: number | null = null;
+      if (containerRunning && r.host_port) {
+        const ping = await tcpPing('127.0.0.1', Number(r.host_port));
+        reachable = ping.ok;
+        latencyMs = ping.latencyMs;
+      }
+
+      let state: 'healthy' | 'starting' | 'unhealthy' | 'stopped' | 'not_deployed';
+      const depStatus = r.deployment_status as string | undefined;
+      if (!depStatus) state = 'not_deployed';
+      else if (depStatus === 'queued' || depStatus === 'building' || depStatus === 'deploying') state = 'starting';
+      else if (depStatus === 'active' && containerRunning && reachable !== false) state = 'healthy';
+      else if (depStatus === 'active' && containerRunning) state = 'healthy';
+      else if (depStatus === 'active' || depStatus === 'failed' || depStatus === 'crashed') state = 'unhealthy';
+      else state = 'stopped';
+
+      // Keep only the latest deployment state per service + environment.
+      databases.push({
+        id: `${r.id}:${r.environment_id}`,
+        serviceId: r.id,
+        projectId: r.project_id,
+        projectName: r.project_name,
+        environmentId: r.environment_id,
+        environmentName: r.environment_name,
+        name: r.name,
+        engine: engineFor(r.image, r.name),
+        image: r.image,
+        port: r.port,
+        hostPort: r.host_port,
+        internalHost: `${String(r.name).toLowerCase().replace(/[^a-z0-9-]/g, '-')}.railway.internal:${r.port || 5432}`,
+        state,
+        deploymentStatus: depStatus || 'idle',
+        deploymentId: r.deployment_id || null,
+        containerName: r.container_name || null,
+        containerState,
+        containerRunning,
+        reachable,
+        latencyMs,
+        startedAt,
+        lastDeployedAt: r.deployment_finished_at || r.deployment_created_at || null,
+      });
+    }
+
+    const healthyDbs = databases.filter((d) => d.state === 'healthy').length;
+    const ok = pg.status === 'ok' && rd.status === 'ok' && dockerStatus === 'ok';
+
+    return {
+      ok,
+      checkedAt: new Date().toISOString(),
+      control: {
+        postgres: pg,
+        redis: rd,
+        docker: { status: dockerStatus, error: dockerError },
+        cloudflareTunnel: tunnel,
+      },
+      databases,
+      summary: {
+        total: databases.length,
+        healthy: healthyDbs,
+        unhealthy: databases.filter((d) => d.state === 'unhealthy').length,
+        starting: databases.filter((d) => d.state === 'starting').length,
+        stopped: databases.filter((d) => d.state === 'stopped' || d.state === 'not_deployed').length,
+      },
+    };
+  });
+}
