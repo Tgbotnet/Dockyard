@@ -29,28 +29,30 @@ interface Props {
   serviceId: string;
   environmentId: string;
   envName: string;
+  tab: InspectorTab;
+  onTabChange: (tab: InspectorTab) => void;
   onClose: () => void;
   onOpenLogs: (deploymentId: string, isActive: boolean, title: string) => void;
   onChanged: () => void;
 }
 
-type Tab = 'deployments' | 'variables' | 'metrics' | 'settings';
+export type InspectorTab = 'deployments' | 'variables' | 'metrics' | 'settings';
 
-const TABS: { id: Tab; label: string }[] = [
-  { id: 'deployments', label: 'Deployments' },
-  { id: 'variables', label: 'Variables' },
-  { id: 'metrics', label: 'Metrics' },
-  { id: 'settings', label: 'Settings' },
+const TABS: { id: InspectorTab; label: string; icon: React.ReactNode }[] = [
+  { id: 'deployments', label: 'Deployments', icon: <RotateCcw size={13} /> },
+  { id: 'variables', label: 'Variables', icon: <KeyRound size={13} /> },
+  { id: 'metrics', label: 'Metrics', icon: <Zap size={13} /> },
+  { id: 'settings', label: 'Settings', icon: <SettingsIcon size={13} /> },
 ];
 
 const BTN_PRIMARY =
-  'flex h-8 shrink-0 items-center gap-1.5 rounded-md bg-brand-500 px-3 text-[12px] font-medium text-white transition-colors hover:bg-brand-400 disabled:cursor-not-allowed disabled:opacity-40';
+  'btn-primary flex h-8 shrink-0 items-center gap-1.5 rounded-[10px] px-3 text-[12px] font-semibold text-white disabled:cursor-not-allowed disabled:opacity-40';
 const BTN_GHOST =
-  'flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-ink-700 px-3 text-[12px] text-ink-300 transition-colors hover:border-ink-600 hover:bg-ink-850 hover:text-ink-100 disabled:cursor-not-allowed disabled:opacity-40';
+  'flex h-8 shrink-0 items-center gap-1.5 rounded-[10px] border border-ink-700 px-3 text-[12px] text-ink-300 transition-colors duration-150 hover:border-ink-600 hover:bg-ink-800 hover:text-ink-100 disabled:cursor-not-allowed disabled:opacity-40';
 const BTN_SMALL =
-  'flex h-7 items-center gap-1.5 rounded-md border border-ink-700 bg-ink-900 px-2.5 text-[11px] text-ink-300 transition-colors hover:border-ink-600 hover:text-ink-100 disabled:opacity-50';
+  'flex h-7 items-center gap-1.5 rounded-lg border border-ink-700 bg-ink-900 px-2.5 text-[11px] text-ink-300 transition-colors duration-150 hover:border-ink-600 hover:text-ink-100 disabled:opacity-50';
 const FIELD =
-  'h-9 w-full rounded-md border border-ink-700 bg-ink-800 px-2.5 text-[12px] text-ink-100 placeholder-ink-500 transition-colors focus:border-brand-400';
+  'h-9 w-full rounded-lg border border-ink-700 bg-ink-800 px-2.5 text-[12px] text-ink-100 placeholder-ink-500 transition-colors duration-150 focus:border-brand-400';
 const FIELD_MONO = `${FIELD} font-mono text-[11px]`;
 const LABEL = 'mb-1.5 block text-[12px] font-medium text-ink-400';
 
@@ -58,7 +60,7 @@ function StatusBadge({ status, small }: { status?: string; small?: boolean }) {
   const st = statusStyle(status);
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded-full font-medium ${st.bg} ${st.text} ${
+      className={`inline-flex items-center gap-1.5 rounded-lg font-medium ${st.bg} ${st.text} ${
         small ? 'px-2 py-0.5 text-[11px]' : 'px-2.5 py-1 text-[12px]'
       }`}
     >
@@ -68,9 +70,17 @@ function StatusBadge({ status, small }: { status?: string; small?: boolean }) {
   );
 }
 
-export default function Inspector({ serviceId, environmentId, envName, onClose, onOpenLogs, onChanged }: Props) {
+export default function Inspector({
+  serviceId,
+  environmentId,
+  envName,
+  tab,
+  onTabChange,
+  onClose,
+  onOpenLogs,
+  onChanged,
+}: Props) {
   const [detail, setDetail] = useState<ServiceDetail | null>(null);
-  const [tab, setTab] = useState<Tab>('deployments');
   const [busy, setBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
@@ -85,7 +95,6 @@ export default function Inspector({ serviceId, environmentId, envName, onClose, 
 
   useEffect(() => {
     setDetail(null);
-    setTab('deployments');
     setNotice(null);
     void load();
     const t = setInterval(load, 2500);
@@ -121,11 +130,14 @@ export default function Inspector({ serviceId, environmentId, envName, onClose, 
 
   if (!detail) {
     return (
-      <div className="fixed right-0 top-0 z-30 flex h-full w-full max-w-[560px] flex-col border-l border-ink-800 bg-[#100e18] shadow-[-24px_0_60px_rgba(0,0,0,0.45)]">
-        <div className="flex items-center justify-between border-b border-ink-800 px-6 py-4">
-          <div className="h-4 w-32 animate-pulse rounded bg-ink-700" />
-          <button onClick={onClose} className="rounded-md p-1 text-ink-400 hover:bg-ink-800 hover:text-ink-100">
-            <X size={16} />
+      <div className="animate-slide-in-right fixed right-0 top-0 z-30 flex h-full w-full max-w-[640px] flex-col border-l border-ink-700 bg-ink-900 shadow-[-24px_0_60px_rgba(5,3,12,0.6)]">
+        <div className="flex items-center justify-between px-6 py-5">
+          <div className="flex items-center gap-3">
+            <div className="skeleton h-10 w-10 rounded-[10px]" />
+            <div className="skeleton h-5 w-36 rounded" />
+          </div>
+          <button onClick={onClose} className="rounded-md p-1.5 text-ink-400 hover:bg-ink-800 hover:text-ink-100">
+            <X size={17} />
           </button>
         </div>
         <div className="flex flex-1 items-center justify-center text-[12px] text-ink-400">Loading service…</div>
@@ -138,17 +150,17 @@ export default function Inspector({ serviceId, environmentId, envName, onClose, 
   const Icon = detail.check_type === 'tcp' ? Database : detail.source_type === 'repo' ? Zap : Globe;
 
   return (
-    <aside className="fixed right-0 top-0 z-30 flex h-full w-full max-w-[560px] flex-col border-l border-ink-800 bg-[#100e18] shadow-[-24px_0_60px_rgba(0,0,0,0.45)]">
+    <aside className="animate-slide-in-right fixed right-0 top-0 z-30 flex h-full w-full max-w-[640px] flex-col border-l border-ink-700 bg-ink-900 shadow-[-24px_0_60px_rgba(5,3,12,0.6)]">
       {/* Header */}
       <div className="px-6 pt-5">
         <div className="flex items-start justify-between gap-3">
           <div className="flex min-w-0 items-center gap-3">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-ink-700 bg-ink-850 text-brand-300">
-              <Icon size={17} />
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] border border-ink-700 bg-ink-850 text-brand-300">
+              <Icon size={19} />
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <h2 className="truncate text-[19px] font-semibold leading-6 tracking-[-0.01em] text-ink-100">
+                <h2 className="truncate font-display text-[22px] font-semibold leading-7 tracking-[-0.015em] text-ink-100">
                   {detail.name}
                 </h2>
                 <StatusBadge status={status} small />
@@ -160,7 +172,7 @@ export default function Inspector({ serviceId, environmentId, envName, onClose, 
           </div>
           <button
             onClick={onClose}
-            className="rounded-md p-1.5 text-ink-400 transition-colors hover:bg-ink-800 hover:text-ink-100"
+            className="rounded-md p-1.5 text-ink-400 transition-colors duration-150 hover:bg-ink-800 hover:text-ink-100"
           >
             <X size={17} />
           </button>
@@ -192,7 +204,7 @@ export default function Inspector({ serviceId, environmentId, envName, onClose, 
 
         {notice && (
           <div
-            className={`mt-3 rounded-md border px-3 py-2 text-[12px] ${
+            className={`animate-pop-in mt-3 rounded-lg border px-3 py-2 text-[12px] ${
               notice.kind === 'ok'
                 ? 'border-ok-400/25 bg-ok-950 text-ok-300'
                 : 'border-err-400/30 bg-err-950 text-err-300'
@@ -204,22 +216,24 @@ export default function Inspector({ serviceId, environmentId, envName, onClose, 
       </div>
 
       {/* Tabs */}
-      <div className="mt-3 flex gap-6 border-b border-ink-800 px-6">
+      <div className="mt-3 flex gap-7 border-b border-ink-700 px-6">
         {TABS.map((t) => (
           <button
             key={t.id}
-            onClick={() => setTab(t.id)}
-            className={`relative py-3 text-[13px] transition-colors ${
+            onClick={() => onTabChange(t.id)}
+            data-active={tab === t.id}
+            className={`tab-underline relative flex items-center gap-1.5 pb-3 pt-2 text-[13px] transition-colors duration-150 ${
               tab === t.id ? 'font-medium text-ink-100' : 'text-ink-400 hover:text-ink-200'
             }`}
           >
+            <span className={tab === t.id ? 'text-brand-400' : 'text-ink-500'}>{t.icon}</span>
             {t.label}
-            {tab === t.id && <span className="absolute inset-x-0 -bottom-px h-[2px] bg-ink-100" />}
           </button>
         ))}
       </div>
 
       <div className="flex-1 overflow-y-auto">
+        <div key={tab} className="animate-fade-in">
         {tab === 'deployments' && (
           <DeploymentsTab
             detail={detail}
@@ -255,6 +269,7 @@ export default function Inspector({ serviceId, environmentId, envName, onClose, 
             onNotice={setNotice}
           />
         )}
+        </div>
       </div>
     </aside>
   );

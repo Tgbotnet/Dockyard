@@ -139,12 +139,12 @@ export default function CommandPalette({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/60 pt-[12vh] backdrop-blur-[2px]"
+      className="animate-fade-in fixed inset-0 z-50 flex items-start justify-center bg-black/60 pt-[12vh] backdrop-blur-[3px]"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-[580px] overflow-hidden rounded-xl border border-ink-700 bg-ink-850 shadow-[0_24px_80px_rgba(0,0,0,0.55)]">
+      <div className="animate-pop-in w-full max-w-[580px] overflow-hidden rounded-[14px] border border-ink-700 bg-ink-850 shadow-[0_24px_80px_rgba(5,3,12,0.65)]">
         <div className="flex items-center gap-2.5 border-b border-ink-800 px-4">
           <Search size={16} className="text-ink-500" />
           <input
@@ -166,7 +166,7 @@ export default function CommandPalette({
               }
             }}
             placeholder="Search services, databases, environments…"
-            className="w-full bg-transparent py-3.5 text-[14px] text-ink-100 placeholder-ink-500"
+            className="no-ring w-full bg-transparent py-3.5 text-[14px] text-ink-100 placeholder-ink-500"
           />
           <kbd className="rounded border border-ink-700 px-1.5 py-0.5 font-mono text-[10px] text-ink-500">ESC</kbd>
         </div>
@@ -183,7 +183,7 @@ export default function CommandPalette({
                   data-index={a.index}
                   onMouseMove={() => setActive(a.index)}
                   onClick={() => choose(a)}
-                  className={`flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left transition-colors ${
+                  className={`flex w-full items-center gap-3 rounded-[10px] px-3 py-2 text-left transition-colors duration-150 ${
                     active === a.index ? 'bg-ink-800 text-ink-100' : 'text-ink-300 hover:bg-ink-800/60'
                   }`}
                 >

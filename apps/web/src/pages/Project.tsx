@@ -1,96 +1,120 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   Background,
   BackgroundVariant,
+  BaseEdge,
   Connection,
-  Controls,
   Edge,
+  EdgeProps,
   Handle,
   MarkerType,
   Node,
   Position,
   ReactFlow,
+  ReactFlowInstance,
   addEdge,
+  getBezierPath,
   useEdgesState,
   useNodesState,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import {
+  Activity,
   Box,
   CheckCircle2,
   ChevronDown,
+  ChevronUp,
   Circle,
+  Clock,
   Command,
   Database,
   GitBranch,
   Globe,
+  HardDrive,
   Loader2,
+  Maximize2,
+  Minus,
   Moon,
   Plus,
   Search,
+  Share2,
   Trash2,
   XCircle,
   Zap,
 } from 'lucide-react';
 import { api, statusStyle, timeAgo } from '../api';
 import type { CanvasData, Service, TemplateInfo } from '../types';
-import Inspector from '../components/Inspector';
+import Inspector, { type InspectorTab } from '../components/Inspector';
 import LogsModal from '../components/LogsModal';
 import CommandPalette from '../components/CommandPalette';
 import NewServiceModal from '../components/NewServiceModal';
 import Logo from '../components/Logo';
 import { internalHostname } from '@railclone/shared';
 
-const EDGE_COLOR = '#3d3a4b';
+const EDGE_COLOR = '#4a4560';
+const EDGE_MARKER = { type: MarkerType.ArrowClosed, color: EDGE_COLOR, width: 14, height: 14 };
 
-function edgeStyle() {
-  return {
-    stroke: EDGE_COLOR,
-    strokeWidth: 1.5,
-    strokeDasharray: '5 5',
-  };
+function FlowEdge({ id, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, data, markerEnd }: EdgeProps) {
+  const [path] = getBezierPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition });
+  const active = Boolean((data as any)?.active);
+  return (
+    <>
+      <BaseEdge
+        id={id}
+        path={path}
+        markerEnd={markerEnd}
+        style={{
+          stroke: active ? undefined : EDGE_COLOR,
+          strokeWidth: 1.5,
+          strokeDasharray: active ? '5 5' : '3 5',
+          strokeLinecap: 'round',
+        }}
+        className={active ? 'edge-flow' : undefined}
+      />
+    </>
+  );
 }
+
+const edgeTypes = { flow: FlowEdge };
 
 function ServiceNode({ data, selected }: { data: any; selected?: boolean }) {
   const svc: Service = data.service;
   const st = statusStyle(svc.status);
   const isDb = svc.check_type === 'tcp';
   const Icon = isDb ? Database : svc.source_type === 'repo' ? GitBranch : Globe;
+  const iconColor = isDb ? 'text-info-300' : svc.source_type === 'repo' ? 'text-brand-300' : 'text-ok-400';
   const dep = svc.latestDeployment;
   const when = dep?.finished_at || dep?.started_at || dep?.created_at || null;
   const sourceLabel =
-    svc.source_type === 'repo'
-      ? (svc.repo_url || '').includes('github')
-        ? 'GitHub'
-        : 'Git'
-      : 'Docker Image';
+    svc.source_type === 'repo' ? ((svc.repo_url || '').includes('github') ? 'GitHub' : 'Git') : 'Docker Image';
 
   const status = svc.status || 'idle';
+  const inProgress = status === 'building' || status === 'deploying' || status === 'queued';
   const StatusIcon =
     status === 'active'
       ? CheckCircle2
-      : status === 'building' || status === 'deploying' || status === 'queued'
+      : inProgress
         ? Loader2
         : status === 'failed' || status === 'crashed'
           ? XCircle
           : status === 'stopped'
-            ? Moon
+            ? Clock
             : Circle;
 
   const footerText =
     status === 'active'
       ? `${timeAgo(when)} via ${sourceLabel}`
       : status === 'building'
-        ? 'Building…'
+        ? `Building ${when ? `since ${timeAgo(when)}` : '…'}`
         : status === 'deploying'
-          ? 'Deploying…'
+          ? `Deploying ${when ? `since ${timeAgo(when)}` : '…'}`
           : status === 'queued'
             ? 'Queued for deploy'
             : status === 'failed' || status === 'crashed'
               ? `Deployment ${status}`
               : status === 'stopped'
-                ? `Stopped ${when ? timeAgo(when) : ''}`.trim()
+                ? `Sleeping since ${timeAgo(when)}`
                 : 'Not deployed yet';
 
   const subline =
@@ -100,48 +124,56 @@ function ServiceNode({ data, selected }: { data: any; selected?: boolean }) {
         ? `:${svc.host_port}`
         : internalHostname(svc.name);
 
+  if (isDb && status === 'active' && svc.name) {
+    // Database nodes show a port and a disk drawer, like Railway.
+  }
+
   return (
     <div
       title={svc.source_type === 'repo' ? svc.repo_url || '' : svc.image || ''}
-      className={`w-[268px] rounded-[10px] border bg-ink-850 px-4 py-3.5 shadow-[0_8px_24px_rgba(0,0,0,0.25)] transition-colors ${
+      className={`node-card w-[284px] rounded-[14px] border bg-ink-850 px-4 py-3.5 transition-all duration-200 ${
         selected
-          ? 'border-brand-400 shadow-[0_0_0_1px_#a667e4,0_8px_24px_rgba(0,0,0,0.35)]'
+          ? 'border-brand-400 shadow-[0_0_0_4px_rgba(169,112,255,0.14)]'
           : 'border-ink-700 hover:border-ink-600'
       }`}
     >
       <Handle type="target" position={Position.Left} />
-      <div className="flex items-center gap-2.5">
+      <div className="flex items-start gap-3">
         <div
-          className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-ink-700 bg-ink-900 ${
-            isDb ? 'text-info-300' : svc.source_type === 'repo' ? 'text-brand-300' : 'text-ok-400'
-          }`}
+          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border border-ink-700 bg-ink-800 ${iconColor}`}
         >
-          <Icon size={15} />
+          <Icon size={17} />
         </div>
-        <div className="min-w-0 flex-1 truncate text-[14px] font-semibold leading-5 text-ink-100">
-          {svc.name}
+        <div className="min-w-0 flex-1 pt-0.5">
+          <div className="truncate text-[15px] font-semibold leading-5 text-ink-100">{svc.name}</div>
+          <div className="mt-0.5 truncate text-[12px] leading-4 text-ink-500">{subline}</div>
         </div>
       </div>
 
-      <div className="mt-1.5 truncate text-[12px] leading-4 text-ink-400">{subline}</div>
-
-      <div className={`mt-3.5 flex items-center gap-1.5 text-[12px] leading-4 ${st.text}`}>
-        <StatusIcon
-          size={14}
-          className={
-            status === 'building' || status === 'deploying' || status === 'queued'
-              ? 'spin-slow shrink-0'
-              : 'shrink-0'
-          }
-        />
+      <div className={`mt-4 flex items-center gap-2 text-[12.5px] leading-4 ${st.text}`}>
+        <span className="relative flex h-3.5 w-3.5 shrink-0 items-center justify-center">
+          <StatusIcon size={14} className={inProgress ? 'spin-slow' : ''} />
+          {status === 'active' && (
+            <span className="status-ring pointer-events-none absolute inset-0 rounded-full border border-ok-400" />
+          )}
+        </span>
         <span className="truncate">{footerText}</span>
       </div>
+
+      {isDb && (
+        <div className="-mx-4 -mb-3.5 mt-3.5 flex items-center gap-2 rounded-b-[13px] border-t border-ink-700 bg-ink-800/70 px-4 py-2 text-[11.5px] text-ink-400">
+          <HardDrive size={12} className="shrink-0 text-ink-500" />
+          <span className="truncate">{svc.name} disk</span>
+        </div>
+      )}
       <Handle type="source" position={Position.Right} />
     </div>
   );
 }
 
 const nodeTypes = { service: ServiceNode };
+
+type TopTab = 'architecture' | 'observability' | 'logs' | 'settings';
 
 export default function ProjectPage() {
   const { id } = useParams<{ id: string }>();
@@ -150,6 +182,7 @@ export default function ProjectPage() {
   const [data, setData] = useState<CanvasData | null>(null);
   const [error, setError] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>('deployments');
   const [templates, setTemplates] = useState<TemplateInfo[]>([]);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [modal, setModal] = useState<{ open: boolean; mode: 'image' | 'repo' }>({ open: false, mode: 'image' });
@@ -157,6 +190,8 @@ export default function ProjectPage() {
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
   const [toast, setToast] = useState('');
+  const [activityOpen, setActivityOpen] = useState(true);
+  const rfRef = useRef<ReactFlowInstance | null>(null);
 
   const load = useCallback(async () => {
     if (!id) return;
@@ -204,15 +239,19 @@ export default function ProjectPage() {
         } as Node;
       });
     });
+    const serviceStatus = new Map(data.services.map((s) => [s.id, s.status]));
     setEdges(
-      data.edges.map((e) => ({
-        id: e.id,
-        source: e.source_service_id,
-        target: e.target_service_id,
-        type: 'default',
-        style: edgeStyle(),
-        markerEnd: { type: MarkerType.ArrowClosed, color: EDGE_COLOR, width: 14, height: 14 },
-      }))
+      data.edges.map((e) => {
+        const src = serviceStatus.get(e.source_service_id);
+        return {
+          id: e.id,
+          source: e.source_service_id,
+          target: e.target_service_id,
+          type: 'flow',
+          data: { active: src === 'active' || src === 'building' || src === 'deploying' },
+          markerEnd: EDGE_MARKER,
+        } as Edge;
+      })
     );
   }, [data, setNodes, setEdges]);
 
@@ -233,9 +272,9 @@ export default function ProjectPage() {
             {
               ...c,
               id: edge.id,
-              type: 'default',
-              style: edgeStyle(),
-              markerEnd: { type: MarkerType.ArrowClosed, color: EDGE_COLOR, width: 14, height: 14 },
+              type: 'flow',
+              data: { active: false },
+              markerEnd: EDGE_MARKER,
             },
             eds
           )
@@ -293,7 +332,7 @@ export default function ProjectPage() {
   const nextPos = useMemo(() => {
     const count = data?.services.length || 0;
     const cols = 3;
-    return { x: 80 + (count % cols) * 310, y: 70 + Math.floor(count / cols) * 180 };
+    return { x: 80 + (count % cols) * 310, y: 70 + Math.floor(count / cols) * 190 };
   }, [data?.services.length]);
 
   async function addTemplate(templateId: string) {
@@ -349,6 +388,52 @@ export default function ProjectPage() {
     [data, selectedId]
   );
 
+  const activity = useMemo(() => {
+    if (!data) return [];
+    const rows: { id: string; service: string; status: string; when: string | null }[] = [];
+    for (const s of data.services) {
+      const d = s.latestDeployment;
+      if (!d) continue;
+      rows.push({
+        id: `${s.id}-${d.id}`,
+        service: s.name,
+        status: d.status,
+        when: d.finished_at || d.started_at || d.created_at,
+      });
+    }
+    rows.sort((a, b) => new Date(b.when || 0).getTime() - new Date(a.when || 0).getTime());
+    return rows.slice(0, 12);
+  }, [data]);
+
+  const activeTopTab: TopTab = selected
+    ? inspectorTab === 'metrics'
+      ? 'observability'
+      : inspectorTab === 'settings'
+        ? 'settings'
+        : 'architecture'
+    : 'architecture';
+
+  function onTopTab(tab: TopTab) {
+    if (tab === 'architecture') {
+      setSelectedId(null);
+      return;
+    }
+    if (!selected) {
+      setToast(`Select a service first to open ${tab === 'observability' ? 'observability' : tab}.`);
+      return;
+    }
+    if (tab === 'observability') setInspectorTab('metrics');
+    else if (tab === 'settings') setInspectorTab('settings');
+    else if (tab === 'logs') {
+      const dep = selected.latestDeployment;
+      if (!dep) {
+        setToast('This service has no deployment yet.');
+        return;
+      }
+      setLogs({ deploymentId: dep.id, serviceId: selected.id, isActive: dep.status === 'active', title: `${selected.name} · logs` });
+    }
+  }
+
   const palette = (
     <CommandPalette
       open={paletteOpen}
@@ -371,19 +456,20 @@ export default function ProjectPage() {
   return (
     <div className="flex h-full flex-col overflow-hidden bg-ink-900">
       {/* Top bar (Railway project header) */}
-      <header className="z-20 flex h-[52px] shrink-0 items-center justify-between gap-4 border-b border-ink-800 bg-ink-950 px-3">
-        <div className="flex min-w-0 items-center gap-1.5">
+      <header className="z-30 flex h-[56px] shrink-0 items-center justify-between gap-3 border-b border-ink-700 bg-ink-950 px-3">
+        <div className="flex min-w-0 flex-1 items-center gap-1">
           <button
             onClick={() => navigate('/')}
-            className="flex items-center gap-2 rounded-md px-1.5 py-1.5 transition-colors hover:bg-ink-800"
+            className="flex items-center gap-2 rounded-lg px-1.5 py-1.5 transition-colors duration-150 hover:bg-ink-800"
             title="All projects"
           >
-            <Logo size={26} />
-            <span className="hidden truncate text-[13px] font-semibold text-ink-100 sm:block">
+            <Logo size={30} />
+            <span className="hidden max-w-[160px] truncate text-[14px] font-semibold text-ink-100 md:block">
               {data?.project.name || 'Project'}
             </span>
+            <ChevronDown size={13} className="hidden text-ink-500 md:block" />
           </button>
-          <span className="mx-1 h-5 w-px bg-ink-800" />
+          <span className="mx-1 h-5 w-px bg-ink-700" />
 
           <div className="relative flex items-center">
             <select
@@ -392,7 +478,7 @@ export default function ProjectPage() {
                 setEnvId(e.target.value);
                 setSelectedId(null);
               }}
-              className="h-8 cursor-pointer appearance-none rounded-md bg-transparent pl-2 pr-7 text-[13px] font-medium text-ink-200 transition-colors hover:bg-ink-800 focus:bg-ink-800"
+              className="h-8 cursor-pointer appearance-none rounded-lg bg-transparent pl-2 pr-7 text-[13px] font-medium text-ink-200 transition-colors duration-150 hover:bg-ink-800 focus:bg-ink-800"
               title="Environment"
             >
               {(data?.environments || []).map((env) => (
@@ -401,12 +487,12 @@ export default function ProjectPage() {
                 </option>
               ))}
             </select>
-            <ChevronDown size={14} className="pointer-events-none absolute right-2 text-ink-500" />
+            <ChevronDown size={13} className="pointer-events-none absolute right-2 text-ink-500" />
           </div>
 
           <button
             onClick={createEnv}
-            className="flex h-8 items-center gap-1 rounded-md px-2 text-[12px] text-ink-400 transition-colors hover:bg-ink-800 hover:text-ink-100"
+            className="hidden h-8 items-center gap-1 rounded-lg px-2 text-[12px] text-ink-400 transition-colors duration-150 hover:bg-ink-800 hover:text-ink-100 sm:flex"
             title="New environment"
           >
             <Plus size={13} /> Env
@@ -414,7 +500,7 @@ export default function ProjectPage() {
           {data && !data.environment.is_default && (
             <button
               onClick={deleteEnv}
-              className="rounded-md p-1.5 text-ink-500 transition-colors hover:bg-err-950 hover:text-err-300"
+              className="rounded-md p-1.5 text-ink-500 transition-colors duration-150 hover:bg-err-950 hover:text-err-300"
               title="Delete environment"
             >
               <Trash2 size={13} />
@@ -422,10 +508,33 @@ export default function ProjectPage() {
           )}
         </div>
 
+        {/* Project tabs */}
+        <nav className="hidden h-full items-center gap-5 lg:flex">
+          {(
+            [
+              ['architecture', 'Architecture'],
+              ['observability', 'Observability'],
+              ['logs', 'Logs'],
+              ['settings', 'Settings'],
+            ] as [TopTab, string][]
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              onClick={() => onTopTab(key)}
+              data-active={activeTopTab === key}
+              className={`tab-underline relative flex h-full items-center text-[13px] transition-colors duration-150 ${
+                activeTopTab === key ? 'font-medium text-ink-100' : 'text-ink-400 hover:text-ink-200'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </nav>
+
         <div className="flex items-center gap-2">
           <button
             onClick={() => setPaletteOpen(true)}
-            className="hidden h-8 items-center gap-1.5 rounded-md border border-ink-700 px-2.5 text-[12px] text-ink-400 transition-colors hover:border-ink-600 hover:text-ink-100 sm:flex"
+            className="hidden h-8 items-center gap-1.5 rounded-lg border border-ink-700 px-2.5 text-[12px] text-ink-400 transition-colors duration-150 hover:border-ink-600 hover:text-ink-100 sm:flex"
             title="Command palette"
           >
             <Search size={13} />
@@ -435,64 +544,182 @@ export default function ProjectPage() {
             </span>
           </button>
           <button
-            onClick={() => setModal({ open: true, mode: 'image' })}
-            className="flex h-8 items-center gap-1.5 rounded-md border border-brand-200 bg-brand-50 px-3 text-[13px] font-medium text-brand-300 transition-colors hover:bg-brand-100"
+            onClick={() => {
+              void navigator.clipboard?.writeText(window.location.href);
+              setToast('Project link copied.');
+            }}
+            className="hidden h-8 items-center gap-1.5 rounded-lg px-2 text-[12px] text-ink-400 transition-colors duration-150 hover:bg-ink-800 hover:text-ink-100 md:flex"
           >
-            <Plus size={14} /> New
+            <Share2 size={13} /> Share
           </button>
+          <button
+            onClick={() => setModal({ open: true, mode: 'image' })}
+            className="flex h-8 items-center gap-1.5 rounded-lg border border-ink-600 bg-ink-800 px-3 text-[13px] font-medium text-ink-100 transition-colors duration-150 hover:border-ink-500 hover:bg-ink-750"
+          >
+            <Plus size={14} /> Create
+          </button>
+          <span className="flex h-8 w-8 items-center justify-center rounded-full border border-ink-700 bg-ink-800 text-[11px] font-semibold text-ink-200">
+            A
+          </span>
         </div>
       </header>
 
       {/* Canvas */}
-      <div className="canvas-surface relative flex-1">
-        {error && (
-          <div className="absolute inset-x-0 top-4 z-20 mx-auto w-fit rounded-md border border-err-400/30 bg-err-950 px-3.5 py-2 text-[12px] text-err-300">
-            {error}
-          </div>
-        )}
-        <ReactFlow
-          nodes={nodes}
-          edges={edges}
-          nodeTypes={nodeTypes}
-          onNodesChange={onNodesChange}
-          onEdgesChange={onEdgesChange}
-          onEdgesDelete={onEdgesDelete}
-          onConnect={onConnect}
-          onNodeDragStop={onNodeDragStop}
-          onNodeClick={(_e, node) => setSelectedId(node.id)}
-          onPaneClick={() => setSelectedId(null)}
-          fitView
-          fitViewOptions={{ padding: 0.35, maxZoom: 1.05 }}
-          minZoom={0.3}
-          maxZoom={1.6}
-          proOptions={{ hideAttribution: true }}
-          deleteKeyCode={['Backspace', 'Delete']}
-          className="!bg-transparent"
-          colorMode="dark"
+      <div className="canvas-surface relative flex-1 overflow-hidden">
+        <div className="nebula" />
+        <div
+          className={`absolute inset-0 transition-all duration-300 ease-[cubic-bezier(.2,.8,.2,1)] ${
+            selected ? 'scale-[0.975] opacity-80' : ''
+          }`}
         >
-          <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="#2a2735" />
-          <Controls position="top-left" showInteractive={false} />
-        </ReactFlow>
+          {error && (
+            <div className="animate-pop-in absolute inset-x-0 top-4 z-20 mx-auto w-fit rounded-lg border border-err-400/30 bg-err-950 px-3.5 py-2 text-[12px] text-err-300">
+              {error}
+            </div>
+          )}
+          <ReactFlow
+            nodes={nodes}
+            edges={edges}
+            nodeTypes={nodeTypes}
+            edgeTypes={edgeTypes}
+            onNodesChange={onNodesChange}
+            onEdgesChange={onEdgesChange}
+            onEdgesDelete={onEdgesDelete}
+            onConnect={onConnect}
+            onNodeDragStop={onNodeDragStop}
+            onNodeClick={(_e, node) => {
+              setSelectedId(node.id);
+              setInspectorTab('deployments');
+            }}
+            onPaneClick={() => setSelectedId(null)}
+            onInit={(inst) => {
+              rfRef.current = inst;
+            }}
+            fitView
+            fitViewOptions={{ padding: 0.35, maxZoom: 1.05 }}
+            minZoom={0.3}
+            maxZoom={1.6}
+            proOptions={{ hideAttribution: true }}
+            deleteKeyCode={['Backspace', 'Delete']}
+            className="!bg-transparent"
+            colorMode="dark"
+          >
+            <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="#38344f" />
+          </ReactFlow>
+        </div>
+
+        {/* Left floating canvas toolbar */}
+        <div className="animate-pop-in absolute left-4 top-4 z-10 flex flex-col gap-2" style={{ animationDelay: '80ms' }}>
+          <button
+            onClick={() => rfRef.current?.fitView({ padding: 0.35, duration: 400 })}
+            title="Fit view"
+            className="glass flex h-9 w-9 items-center justify-center rounded-[10px] text-ink-300 transition-colors duration-150 hover:text-ink-100"
+          >
+            <Maximize2 size={14} />
+          </button>
+          <div className="glass flex flex-col overflow-hidden rounded-[10px]">
+            <button
+              onClick={() => rfRef.current?.zoomIn({ duration: 200 })}
+              title="Zoom in"
+              className="flex h-9 w-9 items-center justify-center text-ink-300 transition-colors duration-150 hover:bg-white/5 hover:text-ink-100"
+            >
+              <Plus size={15} />
+            </button>
+            <div className="mx-2 h-px bg-white/10" />
+            <button
+              onClick={() => rfRef.current?.zoomOut({ duration: 200 })}
+              title="Zoom out"
+              className="flex h-9 w-9 items-center justify-center text-ink-300 transition-colors duration-150 hover:bg-white/5 hover:text-ink-100"
+            >
+              <Minus size={15} />
+            </button>
+          </div>
+        </div>
 
         {/* Environment chip */}
         {data && (
-          <div className="pointer-events-none absolute right-4 top-4 z-10 flex items-center gap-2 rounded-md border border-ink-800 bg-ink-950/70 px-2.5 py-1.5 text-[11px] text-ink-400 backdrop-blur">
-            <span className="h-1.5 w-1.5 rounded-full bg-ok-400" />
+          <div className="glass animate-pop-in absolute bottom-4 left-4 z-10 flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[11px] text-ink-400">
+            <span className="h-1.5 w-1.5 rounded-full bg-ok-400 status-pulse" />
             <span className="font-medium text-ink-200">{data.environment.name}</span>
             <span className="text-ink-600">·</span>
             <span className="font-mono text-[10px]">*.railway.internal</span>
           </div>
         )}
 
+        {/* Right activity panel */}
+        {data && data.services.length > 0 && !selected && (
+          <aside
+            className="glass animate-pop-in absolute right-4 top-4 z-10 w-[300px] overflow-hidden rounded-[14px]"
+            style={{ animationDelay: '120ms' }}
+          >
+            <button
+              onClick={() => setActivityOpen((o) => !o)}
+              className="flex w-full items-center gap-2.5 px-4 py-3 text-left"
+            >
+              <Activity size={15} className="text-brand-400" />
+              <span className="flex-1 text-[13px] font-semibold text-ink-100">Activity</span>
+              {activityOpen ? <ChevronUp size={14} className="text-ink-400" /> : <ChevronDown size={14} className="text-ink-400" />}
+            </button>
+            {activityOpen && (
+              <div className="animate-fade-in max-h-[52vh] overflow-y-auto border-t border-white/10 px-4 py-1.5">
+                {activity.length === 0 && (
+                  <div className="py-5 text-center text-[12px] text-ink-500">No activity yet.</div>
+                )}
+                {activity.map((a) => (
+                  <div key={a.id} className="flex gap-2.5 py-2.5">
+                    <span className="mt-0.5 shrink-0">
+                      {a.status === 'active' ? (
+                        <CheckCircle2 size={14} className="text-ok-400" />
+                      ) : a.status === 'failed' || a.status === 'crashed' ? (
+                        <XCircle size={14} className="text-err-400" />
+                      ) : a.status === 'building' || a.status === 'deploying' || a.status === 'queued' ? (
+                        <Loader2 size={14} className="spin-slow text-info-400" />
+                      ) : a.status === 'stopped' ? (
+                        <Moon size={14} className="text-warn-400" />
+                      ) : (
+                        <Clock size={14} className="text-brand-400" />
+                      )}
+                    </span>
+                    <div className="min-w-0">
+                      <div className="truncate text-[12.5px] font-medium text-ink-100">{a.service}</div>
+                      <div className="text-[12px] text-ink-400">
+                        {a.status === 'active'
+                          ? 'Deployment active'
+                          : a.status === 'stopped'
+                            ? 'Deployment slept'
+                            : a.status === 'failed' || a.status === 'crashed'
+                              ? 'Deployment failed'
+                              : a.status === 'building'
+                                ? 'Deployment building'
+                                : a.status === 'deploying'
+                                  ? 'Deployment deploying'
+                                  : `Deployment ${a.status}`}
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-ink-500">{timeAgo(a.when)}</div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </aside>
+        )}
+
         {/* Empty state */}
         {data && data.services.length === 0 && (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-            <div className="pointer-events-auto w-full max-w-[420px] rounded-xl border border-ink-700 bg-ink-850 p-5 shadow-[0_24px_60px_rgba(0,0,0,0.45)]">
-              <h2 className="text-[15px] font-semibold text-ink-100">Add a service</h2>
-              <p className="mt-1 text-[12px] leading-5 text-ink-400">
-                Deploy from a Docker image or Git repository, or provision a database in one click.
-              </p>
-              <div className="mt-4 space-y-1">
+            <div className="node-card pointer-events-auto w-full max-w-[420px] overflow-hidden rounded-[14px] border border-ink-700 bg-ink-850/95 shadow-[0_24px_60px_rgba(5,3,12,0.55)]">
+              <div className="relative border-b border-ink-700 px-5 py-4">
+                <div className="canvas-dots opacity-60" />
+                <div className="relative">
+                  <h2 className="font-display text-[18px] font-semibold tracking-[-0.015em] text-ink-100">
+                    Add a Service
+                  </h2>
+                  <p className="mt-1 text-[12px] leading-5 text-ink-400">
+                    Deploy from a Docker image or Git repository, or provision a database in one click.
+                  </p>
+                </div>
+              </div>
+              <div className="space-y-1 p-3">
                 <EmptyOption
                   icon={<Box size={16} />}
                   title="Docker Image"
@@ -520,15 +747,14 @@ export default function ProjectPage() {
         )}
 
         {/* Subtle canvas hint */}
-        {data && data.services.length > 0 && (
-          <div className="pointer-events-none absolute bottom-4 left-4 z-10 text-[11px] text-ink-500">
-            Drag a handle to another service to link them · Select a link and press Backspace to remove it ·{' '}
-            <span className="text-ink-400">Ctrl/Cmd + K</span> for quick actions
+        {data && data.services.length > 0 && !selected && (
+          <div className="pointer-events-none absolute bottom-4 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap text-[11px] text-ink-500">
+            Drag a handle to another service to link them · Select a link and press Backspace to remove it
           </div>
         )}
 
         {toast && (
-          <div className="absolute bottom-6 left-1/2 z-30 -translate-x-1/2 rounded-md border border-ink-700 bg-ink-850 px-4 py-2 text-[12px] text-ink-100 shadow-xl">
+          <div className="animate-toast absolute bottom-6 left-1/2 z-40 rounded-lg border border-ink-600 bg-ink-800 px-4 py-2 text-[12px] text-ink-100 shadow-[0_16px_40px_rgba(5,3,12,0.55)]">
             {toast}
           </div>
         )}
@@ -540,6 +766,8 @@ export default function ProjectPage() {
           serviceId={selected.id}
           environmentId={data.environment.id}
           envName={data.environment.name}
+          tab={inspectorTab}
+          onTabChange={setInspectorTab}
           onClose={() => setSelectedId(null)}
           onChanged={() => void load()}
           onOpenLogs={(deploymentId, isActive, title) =>
@@ -592,9 +820,9 @@ function EmptyOption({
   return (
     <button
       onClick={onClick}
-      className="flex w-full items-center gap-3 rounded-lg px-2.5 py-2.5 text-left transition-colors hover:bg-ink-800"
+      className="group flex w-full items-center gap-3 rounded-[10px] px-2.5 py-2.5 text-left transition-colors duration-150 hover:bg-ink-800"
     >
-      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-ink-700 bg-ink-900 text-ink-300">
+      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-ink-700 bg-ink-800 text-ink-300 transition-colors duration-150 group-hover:border-ink-600 group-hover:text-ink-100">
         {icon}
       </span>
       <span className="min-w-0">

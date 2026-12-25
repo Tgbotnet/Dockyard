@@ -7,7 +7,7 @@ interface Sample {
 
 export default function Sparkline({
   data,
-  color = '#a78bfa',
+  color = '#a970ff',
   height = 84,
   format = (v: number) => `${Math.round(v)}`,
   label,
@@ -40,24 +40,28 @@ export default function Sparkline({
   const peak = data.length ? Math.max(...data.map((d) => d.v)) : 0;
 
   return (
-    <div className="rounded-[10px] border border-ink-800 bg-ink-850 p-4">
+    <div className="rounded-[14px] border border-ink-700 bg-ink-850 p-4 transition-colors duration-200 hover:border-ink-600">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
-          <div className="text-[14px] font-semibold leading-5 text-ink-100">{label}</div>
+          <div className="font-mono text-[10px] font-medium uppercase tracking-[0.08em] text-ink-500">
+            {label}
+          </div>
+          <div className="mt-1.5 flex items-baseline gap-1.5">
+            <span className="font-display text-[26px] font-semibold leading-[1.1] tracking-[-0.02em] tabular-nums text-ink-100">
+              {value}
+            </span>
+          </div>
           {sub && <div className="mt-0.5 truncate text-[11px] text-ink-500">{sub}</div>}
         </div>
-        <div className="shrink-0 text-right">
-          <div className="font-mono text-[13px] font-medium leading-5 text-ink-100">{value}</div>
-          <div className="mt-0.5 flex items-center justify-end gap-1.5 text-[10px] text-ink-500">
-            <span className="h-1.5 w-1.5 rounded-full" style={{ background: color }} />
-            Sum
-          </div>
+        <div className="flex shrink-0 items-center gap-1.5 pt-1 text-[10px] text-ink-500">
+          <span className="h-1.5 w-1.5 rounded-full" style={{ background: color }} />
+          Sum
         </div>
       </div>
 
       <div className="mt-3 flex gap-2">
         <div
-          className="flex w-11 shrink-0 flex-col justify-between text-right text-[10px] leading-none text-ink-500"
+          className="flex w-11 shrink-0 flex-col justify-between text-right font-mono text-[10px] leading-none text-ink-500"
           style={{ height }}
         >
           <span className="truncate">{format(peak || 0)}</span>
@@ -67,14 +71,14 @@ export default function Sparkline({
           {[0, 0.5, 1].map((f) => (
             <div
               key={f}
-              className="absolute inset-x-0 border-t border-dashed border-ink-800"
+              className="absolute inset-x-0 border-t border-dashed border-ink-700/70"
               style={{ top: `${f * 100}%` }}
             />
           ))}
           <svg viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" className="absolute inset-0 h-full w-full overflow-visible">
             <defs>
               <linearGradient id={`g-${gid}`} x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor={color} stopOpacity="0.28" />
+                <stop offset="0%" stopColor={color} stopOpacity="0.22" />
                 <stop offset="100%" stopColor={color} stopOpacity="0" />
               </linearGradient>
             </defs>
@@ -94,10 +98,16 @@ export default function Sparkline({
             )}
           </svg>
           {last && (
-            <span
-              className="pointer-events-none absolute h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full"
-              style={{ left: '100%', top: lastY, background: color }}
-            />
+            <>
+              <span
+                className="pointer-events-none absolute inset-y-0 border-l border-dashed border-white/25"
+                style={{ left: '100%' }}
+              />
+              <span
+                className="pointer-events-none absolute h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full ring-2 ring-ink-850"
+                style={{ left: '100%', top: lastY, background: color }}
+              />
+            </>
           )}
         </div>
       </div>

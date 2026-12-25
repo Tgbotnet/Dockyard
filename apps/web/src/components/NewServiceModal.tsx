@@ -86,12 +86,12 @@ export default function NewServiceModal({ open, initialMode, projectId, environm
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-[2px]"
+      className="animate-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-[3px]"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <form onSubmit={submit} className="w-full max-w-[520px] overflow-hidden rounded-xl border border-ink-700 bg-ink-850 shadow-[0_24px_80px_rgba(0,0,0,0.55)]">
+      <form onSubmit={submit} className="animate-pop-in w-full max-w-[520px] overflow-hidden rounded-[14px] border border-ink-700 bg-ink-850 shadow-[0_24px_80px_rgba(5,3,12,0.65)]">
         <div className="flex items-center justify-between border-b border-ink-800 px-5 py-4">
           <h2 className="text-[15px] font-semibold text-ink-100">Add a service</h2>
           <button
@@ -237,14 +237,14 @@ export default function NewServiceModal({ open, initialMode, projectId, environm
           <button
             type="button"
             onClick={onClose}
-            className="h-9 rounded-md border border-ink-700 px-3.5 text-[13px] text-ink-300 transition-colors hover:border-ink-600 hover:text-ink-100"
+            className="h-9 rounded-[10px] border border-ink-700 px-3.5 text-[13px] text-ink-300 transition-colors duration-150 hover:border-ink-600 hover:text-ink-100"
           >
             Cancel
           </button>
           <button
             type="submit"
             disabled={busy}
-            className="h-9 rounded-md bg-brand-500 px-4 text-[13px] font-medium text-white transition-colors hover:bg-brand-400 disabled:opacity-50"
+            className="btn-primary h-9 rounded-[10px] px-4 text-[13px] font-semibold text-white disabled:opacity-50"
           >
             {busy ? 'Creating…' : 'Create & deploy'}
           </button>

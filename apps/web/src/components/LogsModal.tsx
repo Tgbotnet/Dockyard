@@ -138,12 +138,12 @@ export default function LogsModal({ deploymentId, serviceId, environmentId, titl
 
   return (
     <div
-      className="fixed inset-0 z-40 flex items-center justify-center bg-black/65 p-4 backdrop-blur-[2px]"
+      className="animate-fade-in fixed inset-0 z-40 flex items-center justify-center bg-black/65 p-4 backdrop-blur-[3px]"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="flex h-[78vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-ink-700 bg-ink-850 shadow-[0_24px_80px_rgba(0,0,0,0.55)]">
+      <div className="animate-pop-in flex h-[78vh] w-full max-w-5xl flex-col overflow-hidden rounded-[14px] border border-ink-700 bg-ink-850 shadow-[0_24px_80px_rgba(5,3,12,0.65)]">
         <div className="flex items-center justify-between border-b border-ink-800 px-5 py-3.5">
           <div className="flex min-w-0 items-center gap-3">
             <Terminal size={16} className="shrink-0 text-brand-300" />
@@ -188,7 +188,7 @@ export default function LogsModal({ deploymentId, serviceId, environmentId, titl
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search logs…"
-              className="w-full bg-transparent font-mono text-[12px] placeholder-ink-500"
+              className="no-ring w-full bg-transparent font-mono text-[12px] placeholder-ink-500"
             />
             {query && (
               <span className="shrink-0 text-[10px] text-ink-500">
