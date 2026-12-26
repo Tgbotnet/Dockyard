@@ -1,5 +1,5 @@
 import { config } from '../config.js';
-import { docker, ensureNamedNetwork, pullImageIfMissing } from './docker.js';
+import { docker, pullImageIfMissing } from './docker.js';
 
 const TUNNEL_CONTAINER = 'railclone-cloudflared';
 const LABEL_ROLE = 'railclone.role';
@@ -31,7 +31,8 @@ async function startOrCreate(): Promise<'started' | 'already_running'> {
     const existing = docker.getContainer(TUNNEL_CONTAINER);
     const info = await existing.inspect();
     const hasSameToken = (info.Config?.Env || []).includes(`TUNNEL_TOKEN=${token}`);
-    if (hasSameToken) {
+    const usesHostNetwork = info.HostConfig?.NetworkMode === 'host';
+    if (hasSameToken && usesHostNetwork) {
       if (info.State?.Running) return 'already_running';
       await existing.start();
       return 'started';
@@ -41,7 +42,6 @@ async function startOrCreate(): Promise<'started' | 'already_running'> {
     if (err?.statusCode !== 404) throw err;
   }
 
-  await ensureNamedNetwork(config.traefikNetwork);
   await pullImageIfMissing(config.cloudflareTunnelImage, (line) => {
     if (process.env.LOG_LEVEL !== 'silent') console.log(`[tunnel] ${line}`);
   });
@@ -56,7 +56,10 @@ async function startOrCreate(): Promise<'started' | 'already_running'> {
       [LABEL_ROLE]: LABEL_ROLE_VALUE,
     },
     HostConfig: {
-      NetworkMode: config.traefikNetwork,
+      // Host network lets the tunnel reach services on localhost (API :4000,
+      // Traefik :8080) just like a cloudflared process on the host would.
+      // A bridge container would resolve localhost to itself and return 502.
+      NetworkMode: 'host',
       RestartPolicy: { Name: 'unless-stopped' },
     },
   });

@@ -131,15 +131,17 @@ is read from `.env` and compared in constant time. Successful and failed logins 
    PUBLIC_BASE_DOMAIN=example.com
    CLOUDFLARE_TUNNEL_TOKEN=eyJhIjoi...
    ```
-3. In the tunnel's **Public Hostname** settings, route `*.example.com` (or each hostname)
-   to service `http://traefik:80`.
-4. Start RailClone. The API starts a `railclone-cloudflared` container automatically on the
-   `railcore` network and restarts it if it stops. `GET /api/health` reports `cloudflareTunnel`.
+3. In the tunnel's **Public Hostname** settings, route your hostname(s):
+   - UI/API: `http://localhost:4000` (RailClone UI + API on the host port),
+   - deployed services: `http://localhost:8080` (Traefik), or a wildcard record to `localhost:8080`.
+   The `railclone-cloudflared` container uses host networking, so `localhost` inside it is the
+   Docker host. A bridge-network container would see only itself and return **502**.
+4. Start RailClone. The API starts a `railclone-cloudflared` container automatically and restarts
+   it if it stops. `GET /api/health` reports `cloudflareTunnel`.
    Keep `ACME_ENABLED=false`: Cloudflare terminates TLS.
 
 When using the tunnel, deployed service domains (`<service>.example.com`) route through Traefik
-with the original `Host` header. For local dev (API on the host), point the Cloudflare Public
-Hostname at the local Traefik container instead (for example `http://rail-traefik:80`).
+with the original `Host` header. For local dev (API on the host), the same `localhost` targets work.
 
 ### Using it
 
