@@ -5,6 +5,9 @@ import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
 import ProjectPage from './pages/Project';
 import HealthPage from './pages/Health';
+import ActivityPage from './pages/Activity';
+import ObservabilityPage from './pages/Observability';
+import TemplatesPage from './pages/Templates';
 import Logo from './components/Logo';
 
 export default function App() {
@@ -43,6 +46,9 @@ export default function App() {
     <Routes>
       <Route path="/" element={<Dashboard onLogout={() => setAuth('out')} />} />
       <Route path="/health" element={<HealthPage onLogout={() => setAuth('out')} />} />
+      <Route path="/activity" element={<ActivityPage onLogout={() => setAuth('out')} />} />
+      <Route path="/observability" element={<ObservabilityPage onLogout={() => setAuth('out')} />} />
+      <Route path="/templates" element={<TemplatesPage onLogout={() => setAuth('out')} />} />
       <Route path="/projects/:id" element={<ProjectPage />} />
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>

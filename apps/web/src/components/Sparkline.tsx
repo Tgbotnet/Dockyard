@@ -40,7 +40,7 @@ export default function Sparkline({
   const peak = data.length ? Math.max(...data.map((d) => d.v)) : 0;
 
   return (
-    <div className="rounded-[14px] border border-ink-700 bg-ink-850 p-4 transition-colors duration-200 hover:border-ink-600">
+    <div className="group/stat relative overflow-hidden rounded-[14px] border border-ink-700 bg-ink-850 p-4 transition-all duration-200 hover:-translate-y-0.5 hover:border-ink-600 hover:shadow-[0_14px_34px_rgba(5,3,12,0.4)]">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <div className="font-mono text-[10px] font-medium uppercase tracking-[0.08em] text-ink-500">
@@ -84,8 +84,13 @@ export default function Sparkline({
             </defs>
             {points && (
               <>
-                <polygon points={`0,${height} ${points} ${width},${height}`} fill={`url(#g-${gid})`} />
+                <polygon
+                  className="spark-area-in"
+                  points={`0,${height} ${points} ${width},${height}`}
+                  fill={`url(#g-${gid})`}
+                />
                 <polyline
+                  className="spark-line-in"
                   points={points}
                   fill="none"
                   stroke={color}
@@ -104,7 +109,7 @@ export default function Sparkline({
                 style={{ left: '100%' }}
               />
               <span
-                className="pointer-events-none absolute h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full ring-2 ring-ink-850"
+                className="spark-dot pointer-events-none absolute h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full ring-2 ring-ink-850"
                 style={{ left: '100%', top: lastY, background: color }}
               />
             </>

@@ -50,6 +50,8 @@ import LogsModal from '../components/LogsModal';
 import CommandPalette from '../components/CommandPalette';
 import NewServiceModal from '../components/NewServiceModal';
 import Logo from '../components/Logo';
+import { useToast } from '../components/Toast';
+import ProjectSettings from '../components/ProjectSettings';
 import { internalHostname } from '@railclone/shared';
 
 const EDGE_COLOR = '#4a4560';
@@ -134,7 +136,7 @@ function ServiceNode({ data, selected }: { data: any; selected?: boolean }) {
       className={`node-card w-[284px] rounded-[14px] border bg-ink-850 px-4 py-3.5 transition-all duration-200 ${
         selected
           ? 'border-brand-400 shadow-[0_0_0_4px_rgba(169,112,255,0.14)]'
-          : 'border-ink-700 hover:border-ink-600'
+          : 'border-ink-700 hover:-translate-y-0.5 hover:border-ink-600 hover:shadow-[0_12px_30px_rgba(5,3,12,0.45)]'
       }`}
     >
       <Handle type="target" position={Position.Left} />
@@ -189,8 +191,14 @@ export default function ProjectPage() {
   const [logs, setLogs] = useState<{ deploymentId: string; serviceId: string; isActive: boolean; title: string } | null>(null);
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
-  const [toast, setToast] = useState('');
+  const toastApi = useToast();
+  const setToast = (text: string) => toastApi.push(text);
+  const setErrorToast = (text: string) => toastApi.error(text);
   const [activityOpen, setActivityOpen] = useState(true);
+  const [projectSettings, setProjectSettings] = useState(false);
+  const [renaming, setRenaming] = useState(false);
+  const [renameValue, setRenameValue] = useState('');
+  const renameRef = useRef<HTMLInputElement>(null);
   const rfRef = useRef<ReactFlowInstance | null>(null);
 
   const load = useCallback(async () => {
@@ -217,13 +225,11 @@ export default function ProjectPage() {
       .catch(() => {});
   }, []);
 
-  useEffect(() => {
-    if (!toast) return;
-    const t = setTimeout(() => setToast(''), 3500);
-    return () => clearTimeout(t);
-  }, [toast]);
-
   // Canvas nodes/edges derived from server data (positions preserved while dragging).
+  useEffect(() => {
+    if (renaming) renameRef.current?.focus();
+  }, [renaming]);
+
   useEffect(() => {
     if (!data) return;
     setNodes((prev) => {
@@ -280,7 +286,7 @@ export default function ProjectPage() {
           )
         );
       } catch (err: any) {
-        setToast(err.message);
+        setErrorToast(err.message);
       }
     },
     [data, id, setEdges]
@@ -335,6 +341,23 @@ export default function ProjectPage() {
     return { x: 80 + (count % cols) * 310, y: 70 + Math.floor(count / cols) * 190 };
   }, [data?.services.length]);
 
+  async function commitRename() {
+    const name = renameValue.trim();
+    if (!id || !name) {
+      setRenaming(false);
+      return;
+    }
+    try {
+      await api(`/projects/${id}`, { method: 'PATCH', body: { name } });
+      await load();
+      setToast('Project renamed.');
+    } catch (err: any) {
+      setErrorToast(err.message);
+    } finally {
+      setRenaming(false);
+    }
+  }
+
   async function addTemplate(templateId: string) {
     if (!id || !data) return;
     try {
@@ -351,7 +374,7 @@ export default function ProjectPage() {
       setSelectedId(res.service.id);
       setToast(`${templateId} database is provisioning…`);
     } catch (err: any) {
-      setToast(err.message);
+      setErrorToast(err.message);
     }
   }
 
@@ -366,7 +389,7 @@ export default function ProjectPage() {
       await load();
       setToast(`Environment "${env.name}" created.`);
     } catch (err: any) {
-      setToast(err.message);
+      setErrorToast(err.message);
     }
   }
 
@@ -379,7 +402,7 @@ export default function ProjectPage() {
       setSelectedId(null);
       await load();
     } catch (err: any) {
-      setToast(err.message);
+      setErrorToast(err.message);
     }
   }
 
@@ -405,17 +428,24 @@ export default function ProjectPage() {
     return rows.slice(0, 12);
   }, [data]);
 
-  const activeTopTab: TopTab = selected
-    ? inspectorTab === 'metrics'
-      ? 'observability'
-      : inspectorTab === 'settings'
-        ? 'settings'
-        : 'architecture'
-    : 'architecture';
+  const activeTopTab: TopTab = projectSettings
+    ? 'settings'
+    : selected
+      ? inspectorTab === 'metrics'
+        ? 'observability'
+        : inspectorTab === 'settings'
+          ? 'settings'
+          : 'architecture'
+      : 'architecture';
 
   function onTopTab(tab: TopTab) {
+    setProjectSettings(false);
     if (tab === 'architecture') {
       setSelectedId(null);
+      return;
+    }
+    if (tab === 'settings' && !selected) {
+      setProjectSettings(true);
       return;
     }
     if (!selected) {
@@ -464,11 +494,34 @@ export default function ProjectPage() {
             title="All projects"
           >
             <Logo size={30} />
-            <span className="hidden max-w-[160px] truncate text-[14px] font-semibold text-ink-100 md:block">
-              {data?.project.name || 'Project'}
-            </span>
-            <ChevronDown size={13} className="hidden text-ink-500 md:block" />
           </button>
+          <span className="mx-1 h-5 w-px bg-ink-700" />
+          {renaming ? (
+            <input
+              ref={renameRef}
+              value={renameValue}
+              onChange={(e) => setRenameValue(e.target.value)}
+              onBlur={commitRename}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void commitRename();
+                if (e.key === 'Escape') setRenaming(false);
+              }}
+              className="focus-ring h-8 w-[168px] rounded-lg border border-ink-700 bg-ink-850 px-2.5 text-[14px] font-semibold text-ink-100 outline-none"
+              aria-label="Project name"
+            />
+          ) : (
+            <button
+              onClick={() => {
+                setRenameValue(data?.project.name || '');
+                setRenaming(true);
+              }}
+              title="Rename project"
+              className="hidden max-w-[180px] items-center gap-1.5 truncate rounded-lg px-2 py-1.5 text-[14px] font-semibold text-ink-100 transition-colors duration-150 hover:bg-ink-800 md:flex"
+            >
+              <span className="truncate">{data?.project.name || 'Project'}</span>
+            </button>
+          )}
+          <span className="mx-1 h-5 w-px bg-ink-700" />
           <span className="mx-1 h-5 w-px bg-ink-700" />
 
           <div className="relative flex items-center">
@@ -477,6 +530,7 @@ export default function ProjectPage() {
               onChange={(e) => {
                 setEnvId(e.target.value);
                 setSelectedId(null);
+                setProjectSettings(false);
               }}
               className="h-8 cursor-pointer appearance-none rounded-lg bg-transparent pl-2 pr-7 text-[13px] font-medium text-ink-200 transition-colors duration-150 hover:bg-ink-800 focus:bg-ink-800"
               title="Environment"
@@ -588,10 +642,14 @@ export default function ProjectPage() {
             onConnect={onConnect}
             onNodeDragStop={onNodeDragStop}
             onNodeClick={(_e, node) => {
+              setProjectSettings(false);
               setSelectedId(node.id);
               setInspectorTab('deployments');
             }}
-            onPaneClick={() => setSelectedId(null)}
+            onPaneClick={() => {
+              setSelectedId(null);
+              setProjectSettings(false);
+            }}
             onInit={(inst) => {
               rfRef.current = inst;
             }}
@@ -753,11 +811,6 @@ export default function ProjectPage() {
           </div>
         )}
 
-        {toast && (
-          <div className="animate-toast absolute bottom-6 left-1/2 z-40 rounded-lg border border-ink-600 bg-ink-800 px-4 py-2 text-[12px] text-ink-100 shadow-[0_16px_40px_rgba(5,3,12,0.55)]">
-            {toast}
-          </div>
-        )}
       </div>
 
       {selected && data && (
@@ -773,6 +826,18 @@ export default function ProjectPage() {
           onOpenLogs={(deploymentId, isActive, title) =>
             setLogs({ deploymentId, serviceId: selected.id, isActive, title })
           }
+        />
+      )}
+
+      {projectSettings && data && (
+        <ProjectSettings
+          data={data}
+          onClose={() => setProjectSettings(false)}
+          onChanged={() => void load()}
+          onSelectEnv={(eid) => {
+            setEnvId(eid);
+            setSelectedId(null);
+          }}
         />
       )}
 

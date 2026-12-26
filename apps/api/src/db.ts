@@ -74,6 +74,11 @@ CREATE TABLE IF NOT EXISTS deployments (
   finished_at timestamptz
 );
 CREATE INDEX IF NOT EXISTS deployments_service_idx ON deployments (service_id, environment_id, created_at DESC);
+-- One active deployment per service and environment, enforced by the database.
+-- The deploy transaction stops the previous active row before activating the new
+-- one, so this can never be violated by a concurrent deploy.
+CREATE UNIQUE INDEX IF NOT EXISTS deployments_one_active_idx
+  ON deployments (service_id, environment_id) WHERE status = 'active';
 
 CREATE TABLE IF NOT EXISTS variables (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -129,11 +134,24 @@ CREATE TABLE IF NOT EXISTS login_events (
 CREATE INDEX IF NOT EXISTS login_events_created_idx ON login_events (created_at DESC);
 `;
 
+/**
+ * Postgres rejects any text value containing a NUL byte (0x00) with
+ * "invalid byte sequence for encoding UTF8". Docker and container logs do
+ * contain them, so every string parameter is scrubbed before it is sent.
+ */
+function sanitizeParam(value: any): any {
+  if (typeof value === 'string') {
+    return value.includes('\u0000') ? value.replace(/\u0000/g, '') : value;
+  }
+  if (Array.isArray(value)) return value.map(sanitizeParam);
+  return value;
+}
+
 export async function query<T extends pg.QueryResultRow = any>(
   text: string,
   params: any[] = []
 ): Promise<T[]> {
-  const res = await pool.query<T>(text, params);
+  const res = await pool.query<T>(text, params.map(sanitizeParam));
   return res.rows;
 }
 

@@ -36,7 +36,12 @@ export const config = {
   cloudflareTunnelToken: (process.env.CLOUDFLARE_TUNNEL_TOKEN || '').trim(),
   cloudflareTunnelImage: process.env.CLOUDFLARE_TUNNEL_IMAGE || 'cloudflare/cloudflared:latest',
   publicProxyPort: process.env.PUBLIC_PROXY_PORT || '8080',
-  publicBaseDomain: process.env.PUBLIC_BASE_DOMAIN || 'up.local',
+  // A bare hostname is required: "<service>.<PUBLIC_BASE_DOMAIN>". Tolerate a
+  // pasted URL ("https://example.com/") by stripping scheme, path and slashes.
+  publicBaseDomain: (() => {
+    const raw = (process.env.PUBLIC_BASE_DOMAIN || 'up.local').trim();
+    return raw.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').replace(/\/.*$/, '').replace(/\/+$/, '') || 'up.local';
+  })(),
   traefikNetwork: process.env.TRAEFIK_NETWORK || 'railcore',
   dockerSocket: process.env.DOCKER_SOCKET || '/var/run/docker.sock',
   buildDir: process.env.BUILD_DIR || '/tmp/railclone-builds',

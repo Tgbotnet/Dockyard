@@ -5,6 +5,8 @@ import {
   ChevronUp,
   Copy,
   Database,
+  Eye,
+  EyeOff,
   Globe,
   HardDrive,
   KeyRound,
@@ -46,7 +48,7 @@ const TABS: { id: InspectorTab; label: string; icon: React.ReactNode }[] = [
 ];
 
 const BTN_PRIMARY =
-  'btn-primary flex h-8 shrink-0 items-center gap-1.5 rounded-[10px] px-3 text-[12px] font-semibold text-white disabled:cursor-not-allowed disabled:opacity-40';
+  'btn-primary btn-sheen flex h-8 shrink-0 items-center gap-1.5 rounded-[10px] px-3 text-[12px] font-semibold text-white disabled:cursor-not-allowed disabled:opacity-40';
 const BTN_GHOST =
   'flex h-8 shrink-0 items-center gap-1.5 rounded-[10px] border border-ink-700 px-3 text-[12px] text-ink-300 transition-colors duration-150 hover:border-ink-600 hover:bg-ink-800 hover:text-ink-100 disabled:cursor-not-allowed disabled:opacity-40';
 const BTN_SMALL =
@@ -242,6 +244,10 @@ export default function Inspector({
             onRollback={(dep) =>
               act('rollback', () => api(`/services/${serviceId}/rollback`, { method: 'POST', body: { deploymentId: dep.id } }))
             }
+            onDelete={(dep) => {
+              if (!confirm(`Delete deployment ${dep.id.slice(0, 8)}? Its logs will be removed too.`)) return;
+              void act('delete', () => api(`/deployments/${dep.id}`, { method: 'DELETE' }));
+            }}
           />
         )}
         {tab === 'variables' && (
@@ -282,12 +288,16 @@ function DeploymentsTab({
   busy,
   onOpenLogs,
   onRollback,
+  onDelete,
 }: {
   detail: ServiceDetail;
   busy: string | null;
   onOpenLogs: (deploymentId: string, isActive: boolean, title: string) => void;
   onRollback: (dep: Deployment) => void;
+  onDelete: (dep: Deployment) => void;
 }) {
+  const [selected, setSelected] = useState<string | null>(null);
+
   if (detail.deployments.length === 0) {
     return (
       <div className="px-6 py-12 text-center text-[12px] text-ink-400">
@@ -295,66 +305,135 @@ function DeploymentsTab({
       </div>
     );
   }
+
+  const dep = detail.deployments.find((d) => d.id === selected) || detail.deployments[0];
+
   return (
-    <div className="space-y-2 p-4">
-      {detail.deployments.map((d) => {
-        const active = d.status === 'active';
-        const canRollback = Boolean(d.image_tag) && !active && d.status !== 'rolled_back' && busy !== 'rollback';
-        return (
-          <div
-            key={d.id}
-            className={`rounded-[10px] border p-4 transition-colors ${
-              active ? 'border-ink-700 bg-ink-850' : 'border-ink-800 bg-ink-850/60'
-            }`}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <StatusBadge status={d.status} small />
-                <span className="font-mono text-[11px] text-ink-500">{d.id.slice(0, 8)}</span>
-              </div>
-              <span className="text-[12px] text-ink-400">{timeAgo(d.created_at)}</span>
-            </div>
-            {d.error && (
-              <div className="mt-3 flex items-start gap-2 rounded-md border border-err-400/25 bg-err-950 px-2.5 py-2 text-[11px] text-err-300">
-                <AlertTriangle size={12} className="mt-0.5 shrink-0" />
-                <span className="line-clamp-3 break-words">{d.error}</span>
-              </div>
-            )}
-            <div className="mt-3 space-y-1">
-              {d.image_tag && <div className="truncate font-mono text-[11px] text-ink-300">{d.image_tag}</div>}
-              {(d.commit_message || d.commit_sha) && (
-                <div className="truncate text-[12px] text-ink-400">
-                  {d.commit_sha && <span className="font-mono text-brand-300">{d.commit_sha.slice(0, 7)}</span>}{' '}
-                  {d.commit_message}
-                </div>
-              )}
-              {d.container_name && (
-                <div className="truncate font-mono text-[11px] text-ink-500">{d.container_name}</div>
-              )}
-            </div>
-            <div className="mt-3.5 flex items-center gap-2">
+    <div className="flex h-full min-h-0 flex-col sm:flex-row">
+      {/* Rail: the deployment list, newest first */}
+      <div className="shrink-0 border-b border-ink-800 sm:w-[190px] sm:border-b-0 sm:border-r">
+        <div className="px-3 pb-1.5 pt-3 font-mono text-[10px] font-medium uppercase tracking-[0.08em] text-ink-500">
+          Deployments
+        </div>
+        <div className="max-h-[168px] overflow-y-auto sm:max-h-none">
+          {detail.deployments.map((d) => {
+            const active = d.status === 'active';
+            const isSel = d.id === dep.id;
+            const st = statusStyle(d.status);
+            return (
               <button
-                onClick={() => onOpenLogs(d.id, active, `${detail.name} · deployment ${d.id.slice(0, 8)}`)}
-                className={BTN_SMALL}
+                key={d.id}
+                onClick={() => setSelected(d.id)}
+                className={`flex w-full items-center gap-2 border-l-2 px-3 py-2 text-left transition-colors duration-150 ${
+                  isSel
+                    ? 'border-brand-400 bg-ink-800'
+                    : 'border-transparent hover:bg-ink-800/50'
+                }`}
               >
-                <Terminal size={11} /> Logs
+                <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${st.dot} ${active ? 'status-pulse' : ''}`} />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate font-mono text-[11px] text-ink-200">{d.id.slice(0, 8)}</span>
+                  <span className={`block truncate text-[10px] ${st.text}`}>
+                    {st.label} · {timeAgo(d.created_at)}
+                  </span>
+                </span>
               </button>
-              {canRollback && (
-                <button
-                  onClick={() => onRollback(d)}
-                  disabled={busy === 'rollback'}
-                  className={`${BTN_SMALL} hover:border-brand-400/50 hover:text-brand-300`}
-                >
-                  <RotateCcw size={11} /> Rollback
-                </button>
-              )}
-              {d.status === 'rolled_back' && (
-                <span className="text-[11px] text-brand-300/80">superseded by rollback</span>
-              )}
-            </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Detail pane for the selected deployment */}
+      <div key={dep.id} className="animate-fade-in min-w-0 flex-1 space-y-3 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <StatusBadge status={dep.status} small />
+            <span className="font-mono text-[11px] text-ink-500">{dep.id.slice(0, 8)}</span>
           </div>
-        );
-      })}
+          <span className="text-[12px] text-ink-400">{timeAgo(dep.created_at)}</span>
+        </div>
+
+        {dep.error && (
+          <div className="flex items-start gap-2 rounded-md border border-err-400/25 bg-err-950 px-2.5 py-2 text-[11px] text-err-300">
+            <AlertTriangle size={12} className="mt-0.5 shrink-0" />
+            <span className="line-clamp-4 break-words">{dep.error}</span>
+          </div>
+        )}
+
+        <div className="space-y-1 rounded-[10px] border border-ink-800 bg-ink-900 px-3 py-2.5">
+          {dep.image_tag && (
+            <div className="flex gap-2 text-[11px]">
+              <span className="w-16 shrink-0 text-ink-500">Image</span>
+              <span className="min-w-0 flex-1 truncate font-mono text-ink-300">{dep.image_tag}</span>
+            </div>
+          )}
+          {(dep.commit_message || dep.commit_sha) && (
+            <div className="flex gap-2 text-[11px]">
+              <span className="w-16 shrink-0 text-ink-500">Commit</span>
+              <span className="min-w-0 flex-1 truncate text-ink-300">
+                {dep.commit_sha && <span className="font-mono text-brand-300">{dep.commit_sha.slice(0, 7)}</span>}{' '}
+                {dep.commit_message}
+              </span>
+            </div>
+          )}
+          {dep.container_name && (
+            <div className="flex gap-2 text-[11px]">
+              <span className="w-16 shrink-0 text-ink-500">Container</span>
+              <span className="min-w-0 flex-1 truncate font-mono text-ink-400">{dep.container_name}</span>
+            </div>
+          )}
+          {dep.started_at && (
+            <div className="flex gap-2 text-[11px]">
+              <span className="w-16 shrink-0 text-ink-500">Started</span>
+              <span className="min-w-0 flex-1 truncate text-ink-400">{new Date(dep.started_at).toLocaleString()}</span>
+            </div>
+          )}
+          {dep.finished_at && (
+            <div className="flex gap-2 text-[11px]">
+              <span className="w-16 shrink-0 text-ink-500">Finished</span>
+              <span className="min-w-0 flex-1 truncate text-ink-400">{new Date(dep.finished_at).toLocaleString()}</span>
+            </div>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => onOpenLogs(dep.id, dep.status === 'active', `${detail.name} · deployment ${dep.id.slice(0, 8)}`)}
+            className={BTN_SMALL}
+          >
+            <Terminal size={11} /> Logs
+          </button>
+          {Boolean(dep.image_tag) && dep.status !== 'active' && dep.status !== 'rolled_back' && (
+            <button
+              onClick={() => onRollback(dep)}
+              disabled={busy === 'rollback'}
+              className={`${BTN_SMALL} hover:border-brand-400/50 hover:text-brand-300`}
+            >
+              <RotateCcw size={11} /> Rollback
+            </button>
+          )}
+          {dep.status === 'rolled_back' && (
+            <span className="text-[11px] text-brand-300/80">superseded by rollback</span>
+          )}
+          {dep.status !== 'active' && (
+            <button
+              onClick={() => onDelete(dep)}
+              disabled={busy !== null}
+              className={`${BTN_SMALL} ml-auto hover:border-err-400/50 hover:bg-err-950 hover:text-err-300`}
+              title="Delete this deployment"
+            >
+              <Trash2 size={11} /> Delete
+            </button>
+          )}
+        </div>
+
+        <button
+          onClick={() => onOpenLogs(dep.id, dep.status === 'active', `${detail.name} · logs`)}
+          className="w-full rounded-[10px] border border-dashed border-ink-700 px-3 py-2 text-left text-[11px] text-ink-500 transition-colors duration-150 hover:border-ink-600 hover:text-ink-300"
+        >
+          Open build + runtime logs for this deployment →
+        </button>
+      </div>
     </div>
   );
 }
@@ -398,6 +477,12 @@ function VariablesTab({
   const [showShared, setShowShared] = useState(false);
   const [showResolved, setShowResolved] = useState(true);
   const [saving, setSaving] = useState<string | null>(null);
+  // Values are hidden by default — one reveal toggle per row, plus one for the
+  // resolved view and one for the raw .env editor.
+  const [reveal, setReveal] = useState<Record<number, boolean>>({});
+  const [revealShared, setRevealShared] = useState<Record<number, boolean>>({});
+  const [revealResolved, setRevealResolved] = useState(false);
+  const [revealRaw, setRevealRaw] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -517,10 +602,20 @@ function VariablesTab({
                     />
                     <input
                       value={r.value}
+                      type={reveal[i] ? 'text' : 'password'}
+                      autoComplete="off"
+                      spellCheck={false}
                       onChange={(e) => setRows(rows.map((x, j) => (j === i ? { ...x, value: e.target.value } : x)))}
                       placeholder="value"
                       className="h-8 flex-1 rounded-md border border-ink-700 bg-ink-800 px-2 font-mono text-[11px] text-ink-100 placeholder-ink-500 transition-colors focus:border-brand-400"
                     />
+                    <button
+                      onClick={() => setReveal((s) => ({ ...s, [i]: !s[i] }))}
+                      className="rounded-md p-1.5 text-ink-500 transition-colors hover:bg-ink-800 hover:text-ink-200"
+                      title={reveal[i] ? 'Hide value' : 'Show value'}
+                    >
+                      {reveal[i] ? <EyeOff size={13} /> : <Eye size={13} />}
+                    </button>
                     <button
                       onClick={() => setRows(rows.filter((_, j) => j !== i))}
                       className="rounded-md p-1.5 text-ink-500 transition-colors hover:bg-err-950 hover:text-err-300"
@@ -549,14 +644,29 @@ function VariablesTab({
         ) : (
           <div>
             <textarea
-              value={raw}
+              value={
+                revealRaw
+                  ? raw
+                  : raw.replace(
+                      /^([^=#\n]+)=(.+)$/gm,
+                      (_m, k, v) => `${k}=${'•'.repeat(Math.min(Math.max(String(v).length, 4), 16))}`
+                    )
+              }
+              onFocus={() => setRevealRaw(true)}
               onChange={(e) => setRaw(e.target.value)}
               spellCheck={false}
               rows={9}
               placeholder={'DATABASE_URL=postgres://...\nAPI_KEY=${{shared.API_KEY}}\nNODE_ENV=production'}
               className="w-full resize-y rounded-md border border-ink-700 bg-ink-800 p-3 font-mono text-[11px] leading-relaxed text-ink-100 placeholder-ink-600 transition-colors focus:border-brand-400"
             />
-            <div className="mt-2 flex justify-end">
+            <div className="mt-2 flex items-center justify-between gap-2">
+              <button
+                onClick={() => setRevealRaw((s) => !s)}
+                className="flex items-center gap-1 rounded-md border border-ink-700 px-2 py-1 text-[10px] text-ink-300 transition-colors hover:bg-ink-800"
+              >
+                {revealRaw ? <EyeOff size={11} /> : <Eye size={11} />}
+                {revealRaw ? 'Hide values' : 'Show values'}
+              </button>
               <button
                 onClick={saveService}
                 disabled={saving !== null || !dirty}
@@ -599,10 +709,20 @@ function VariablesTab({
                 />
                 <input
                   value={r.value}
+                  type={revealShared[i] ? 'text' : 'password'}
+                  autoComplete="off"
+                  spellCheck={false}
                   onChange={(e) => setSharedRows(sharedRows.map((x, j) => (j === i ? { ...x, value: e.target.value } : x)))}
                   placeholder="value shared by all services"
                   className="h-8 flex-1 rounded-md border border-ink-700 bg-ink-800 px-2 font-mono text-[11px] text-ink-100 placeholder-ink-500 transition-colors focus:border-brand-400"
                 />
+                <button
+                  onClick={() => setRevealShared((s) => ({ ...s, [i]: !s[i] }))}
+                  className="rounded-md p-1.5 text-ink-500 transition-colors hover:bg-ink-800 hover:text-ink-200"
+                  title={revealShared[i] ? 'Hide value' : 'Show value'}
+                >
+                  {revealShared[i] ? <EyeOff size={13} /> : <Eye size={13} />}
+                </button>
                 <button
                   onClick={() => setSharedRows(sharedRows.filter((_, j) => j !== i))}
                   className="rounded-md p-1.5 text-ink-500 transition-colors hover:bg-err-950 hover:text-err-300"
@@ -642,13 +762,24 @@ function VariablesTab({
         </button>
         {showResolved && (
           <div className="space-y-1.5 border-t border-ink-800 p-4 font-mono text-[11px]">
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-[10px] uppercase tracking-wide text-ink-500">Values hidden</span>
+              <button
+                onClick={() => setRevealResolved((s) => !s)}
+                className="flex items-center gap-1 rounded-md border border-ink-700 px-2 py-1 text-[10px] text-ink-300 transition-colors hover:bg-ink-800"
+              >
+                {revealResolved ? <EyeOff size={11} /> : <Eye size={11} />}
+                {revealResolved ? 'Hide values' : 'Show values'}
+              </button>
+            </div>
             {resolvedKeys.map((k) => {
               const err = data.errors?.[k];
+              const value = data.resolved[k] || '';
               return (
                 <div key={k} className="flex gap-3">
                   <span className="w-2/5 shrink-0 truncate text-brand-300">{k}</span>
                   <span className={`flex-1 break-all ${err ? 'text-warn-300' : 'text-ink-300'}`}>
-                    {err || data.resolved[k] || ''}
+                    {err || (revealResolved ? value : '•'.repeat(Math.min(Math.max(value.length, 4), 16)))}
                   </span>
                 </div>
               );
@@ -818,6 +949,8 @@ function SettingsTab({
     autoDeploy: detail.auto_deploy,
   });
   const [saving, setSaving] = useState(false);
+  const [webhookSecret, setWebhookSecret] = useState('');
+  const [clearSecret, setClearSecret] = useState(false);
   const [newHost, setNewHost] = useState('');
   const [volName, setVolName] = useState('data');
   const [volPath, setVolPath] = useState('/data');
@@ -869,8 +1002,15 @@ function SettingsTab({
           memoryLimit: form.memoryLimit ? Number(form.memoryLimit) : null,
           publicNetworking: form.publicNetworking,
           autoDeploy: form.autoDeploy,
+          ...(webhookSecret
+            ? { webhookSecret }
+            : clearSecret
+              ? { webhookSecret: null }
+              : {}),
         },
       });
+      setWebhookSecret('');
+      setClearSecret(false);
       baseline.current = JSON.stringify(form);
       await onChanged();
       onNotice({ kind: 'ok', text: 'Settings saved. Redeploy to apply.' });
@@ -1138,6 +1278,44 @@ function SettingsTab({
               >
                 <Copy size={12} />
               </button>
+            </div>
+          )}
+          {detail.source_type === 'repo' && (
+            <div className="mt-2.5 border-t border-ink-800 pt-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] text-ink-500">
+                  Webhook secret{' '}
+                  <span className="text-ink-600">
+                    (HMAC-SHA256 · {detail.hasWebhookSecret && !clearSecret ? 'configured' : 'not set'})
+                  </span>
+                </span>
+                {detail.hasWebhookSecret && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setClearSecret((v) => !v);
+                      setWebhookSecret('');
+                    }}
+                    className="text-[11px] text-ink-400 underline-offset-2 transition-colors hover:text-err-300 hover:underline"
+                  >
+                    {clearSecret ? 'Keep current' : 'Remove secret'}
+                  </button>
+                )}
+              </div>
+              {(!detail.hasWebhookSecret || !clearSecret) && (
+                <input
+                  type="password"
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={webhookSecret}
+                  onChange={(e) => setWebhookSecret(e.target.value)}
+                  placeholder={detail.hasWebhookSecret ? 'Enter a new secret to rotate' : 'Paste the GitHub webhook secret'}
+                  className="focus-ring mt-2 h-8 w-full rounded-md border border-ink-700 bg-ink-800 px-2 font-mono text-[11px] text-ink-100 placeholder-ink-600 transition-colors"
+                />
+              )}
+              <p className="mt-1.5 text-[10px] leading-4 text-ink-600">
+                Save settings to apply. With a secret set, GitHub signatures are verified on every push.
+              </p>
             </div>
           )}
         </div>

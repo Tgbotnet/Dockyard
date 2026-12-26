@@ -26,23 +26,44 @@ async function main() {
       console.log(`[worker] job ${job.id}: deploy ${deploymentId} skipBuild=${Boolean(skipBuild)}`);
 
       let timer: NodeJS.Timeout | undefined;
-      const result = await Promise.race([
-        performDeploy(deploymentId, Boolean(skipBuild)),
-        new Promise<{ ok: boolean; error: string }>((resolve) => {
-          timer = setTimeout(async () => {
-            try {
-              await query(
-                `UPDATE deployments SET status = 'failed', error = $2, finished_at = now()
-                  WHERE id = $1 AND status IN ('queued','building','deploying')`,
-                [deploymentId, `Deployment timed out after ${Math.round(DEPLOY_TIMEOUT_MS / 1000)}s`]
-              );
-            } catch {
-              /* ignore */
-            }
-            resolve({ ok: false, error: 'timeout' });
-          }, DEPLOY_TIMEOUT_MS);
-        }),
-      ]);
+      let result: { ok: boolean; error?: string };
+      try {
+        result = await Promise.race([
+          performDeploy(deploymentId, Boolean(skipBuild)),
+          new Promise<{ ok: boolean; error: string }>((resolve) => {
+            timer = setTimeout(async () => {
+              try {
+                await query(
+                  `UPDATE deployments SET status = 'failed', error = $2, finished_at = now()
+                    WHERE id = $1 AND status IN ('queued','building','deploying')`,
+                  [deploymentId, `Deployment timed out after ${Math.round(DEPLOY_TIMEOUT_MS / 1000)}s`]
+                );
+              } catch {
+                /* ignore */
+              }
+              resolve({ ok: false, error: 'timeout' });
+            }, DEPLOY_TIMEOUT_MS);
+          }),
+        ]);
+      } catch (err: any) {
+        // performDeploy itself threw (e.g. a DB write rejected the error text).
+        // The deployment must not be left sitting on 'building'/'deploying'.
+        const message = err?.message ? String(err.message) : String(err);
+        result = { ok: false, error: message };
+        try {
+          await query(
+            `UPDATE deployments SET status = 'failed', error = $2, finished_at = now()
+              WHERE id = $1 AND status IN ('queued','building','deploying')`,
+            [deploymentId, message]
+          );
+        } catch {
+          await query(
+            `UPDATE deployments SET status = 'failed', finished_at = now()
+              WHERE id = $1 AND status IN ('queued','building','deploying')`,
+            [deploymentId]
+          ).catch(() => undefined);
+        }
+      }
       if (timer) clearTimeout(timer);
       console.log(`[worker] job ${job.id} done:`, result.ok ? 'ok' : result.error);
       return result;

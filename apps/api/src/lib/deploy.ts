@@ -4,7 +4,7 @@ import path from 'node:path';
 import tarFs from 'tar-fs';
 import { Queue } from 'bullmq';
 import { config } from '../config.js';
-import { query, queryOne } from '../db.js';
+import { query, queryOne, pool } from '../db.js';
 import {
   docker,
   startContainer,
@@ -12,6 +12,8 @@ import {
   detectImagePort,
   pullImage,
   getTraefikRouterNames,
+  removeContainerById,
+  stopContainerById,
 } from './docker.js';
 import { publish, CHANNELS, newRedis } from './redis.js';
 import {
@@ -373,6 +375,25 @@ export async function performDeploy(
   let buildDir: string | null = null;
 
   try {
+    // A deployment that was already superseded (or deleted) must not be revived by
+    // a re-delivered queue job. Obsolete jobs can be replayed after a worker
+    // restart; without this check they start a container again and take over from
+    // the newer deployment.
+    const newer = await queryOne(
+      `SELECT id FROM deployments
+        WHERE service_id = $1 AND environment_id = $2 AND id <> $3
+          AND created_at > $4
+          AND status IN ('queued','building','deploying','active')
+        ORDER BY created_at DESC LIMIT 1`,
+      [service.id, environment.id, deploymentId, dep.created_at]
+    );
+    if (newer) {
+      await setStatus(deploymentId, 'stopped', { finished_at: new Date() });
+      await log(`Skipped: deployment ${newer.id.slice(0, 8)} is newer and has taken over`);
+      await broadcast('stopped');
+      return { ok: false, error: 'superseded by a newer deployment' };
+    }
+
     await setStatus(deploymentId, service.source_type === 'repo' && !skipBuild ? 'building' : 'deploying', {
       started_at: new Date(),
     });
@@ -490,7 +511,15 @@ export async function performDeploy(
     }
 
     // Built-in env values.
-    resolvedEnv.PORT = resolvedEnv.PORT || String(port);
+    // The routing/health-check port is the source of truth: a service variable
+    // called PORT must not move the app off the port the platform publishes and
+    // probes. Overriding it here is what makes the health gate and Traefik agree.
+    if (resolvedEnv.PORT && resolvedEnv.PORT !== String(port)) {
+      await log(
+        `Service variable PORT=${resolvedEnv.PORT} overridden with the service port ${port}`
+      );
+    }
+    resolvedEnv.PORT = String(port);
     resolvedEnv.RAILWAY_ENVIRONMENT = environment.name;
     resolvedEnv.RAILWAY_ENVIRONMENT_NAME = environment.name;
     resolvedEnv.RAILWAY_PROJECT_NAME = project.name;
@@ -511,7 +540,24 @@ export async function performDeploy(
     );
     if (domains.length) await log(`Routes: ${domains.join(', ')}`);
 
-    const started = await startContainer(
+    // Only one deployment of a service may run at a time. The previous container
+    // is stopped before the new one starts: two instances of the same service
+    // share the same port, the same Traefik router and — for apps that register
+    // an external endpoint or tunnel — the same remote resource, so running both
+    // makes the new one crash-loop instead of taking over.
+    const previous = await query(
+      `SELECT id, container_id FROM deployments
+        WHERE service_id = $1 AND environment_id = $2 AND status = 'active' AND id <> $3`,
+      [service.id, environment.id, deploymentId]
+    );
+    for (const prev of previous) {
+      if (prev.container_id) await stopContainerById(prev.container_id);
+    }
+    if (previous.length > 0) await log('Stopped the previous active deployment');
+
+    let started: Awaited<ReturnType<typeof startContainer>>;
+    try {
+      started = await startContainer(
       {
         projectId: project.id,
         serviceId: service.id,
@@ -529,24 +575,53 @@ export async function performDeploy(
         volumes: volumes.map((v) => ({ dockerName: v.docker_name, mountPath: v.mount_path })),
         domains,
       },
-      log,
-      90000
-    );
+        log,
+        90000
+      );
+    } catch (err) {
+      // The new deployment failed after the old one was stopped. Put the old
+      // container back so the service is not left down by a failed deploy.
+      for (const prev of previous) {
+        if (!prev.container_id) continue;
+        try {
+          await docker.getContainer(prev.container_id).start();
+          await log('Deployment failed — restored the previous active deployment');
+        } catch {
+          /* previous container is gone; nothing to restore */
+        }
+      }
+      throw err;
+    }
 
-    // Zero-downtime swap: the new container is healthy and already registered with Traefik.
-    // Mark previous active deployments as stopped and then remove their containers.
-    const previous = await query(
-      `SELECT id FROM deployments
-        WHERE service_id = $1 AND environment_id = $2 AND status = 'active' AND id <> $3`,
-      [service.id, environment.id, deploymentId]
-    );
-    await removeServiceContainers(service.id, environment.id, started.containerId);
-    if (previous.length > 0) {
-      await query(
+    // The new container is healthy: remove the containers it replaced (by their
+    // own container ids, never by service label, so a concurrent deployment is
+    // not killed by mistake) and activate this deployment in one transaction, so
+    // there is never a moment with two active rows or none.
+    for (const prev of previous) {
+      if (prev.container_id && prev.container_id !== started.containerId) {
+        await removeContainerById(prev.container_id);
+      }
+    }
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(
         `UPDATE deployments SET status = 'stopped', finished_at = now()
           WHERE service_id = $1 AND environment_id = $2 AND status = 'active' AND id <> $3`,
         [service.id, environment.id, deploymentId]
       );
+      await client.query(
+        `UPDATE deployments SET status = 'active', container_id = $2, container_name = $3,
+                finished_at = now(), error = NULL
+          WHERE id = $1`,
+        [deploymentId, started.containerId, started.containerName]
+      );
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
     }
 
     if (started.hostPort) {
@@ -557,12 +632,6 @@ export async function performDeploy(
       await log(`External TCP port: ${started.hostPort}`);
     }
 
-    await setStatus(deploymentId, 'active', {
-      container_id: started.containerId,
-      container_name: started.containerName,
-      finished_at: new Date(),
-      error: null,
-    });
     await broadcast('active');
     await log(`Deployment active. Container: ${started.containerName}`);
     return { ok: true };

@@ -1,0 +1,346 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import type { FastifyInstance } from 'fastify';
+import { config } from '../config.js';
+import { detectImagePort } from '../lib/docker.js';
+
+/**
+ * Render-style "Language / Runtime" auto-detection.
+ *
+ * Before creating a service, the dashboard asks this endpoint what the source
+ * looks like: repo language, whether a Dockerfile is present, what build/start
+ * commands fit, and which port to expose. Detection is read-only and never
+ * creates a service or deploys anything.
+ */
+
+export interface DetectResult {
+  kind: 'repo' | 'image';
+  runtime: string; // node | python | go | rust | ruby | dockerfile | static | image | unknown
+  label: string;
+  dockerfile: string | null;
+  buildCommand: string | null;
+  startCommand: string | null;
+  port: number | null;
+  healthcheckPath: string;
+  branch: string | null;
+  evidence: string[];
+  notes: string[];
+}
+
+function run(cmd: string, args: string[], cwd?: string, timeoutMs = 45_000): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    let err = '';
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      reject(new Error(`${cmd} timed out`));
+    }, timeoutMs);
+    child.stdout.on('data', (d) => (out += String(d)));
+    child.stderr.on('data', (d) => (err += String(d)));
+    child.on('error', (e) => {
+      clearTimeout(timer);
+      reject(e);
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (code === 0) resolve(out);
+      else reject(new Error(`${cmd} exited ${code}: ${err.slice(0, 400)}`));
+    });
+  });
+}
+
+function authUrl(repoUrl: string): string {
+  if (config.githubToken && /^https:\/\/github\.com\//i.test(repoUrl) && !repoUrl.includes('@')) {
+    return repoUrl.replace('https://', `https://x-access-token:${config.githubToken}@`);
+  }
+  return repoUrl;
+}
+
+/** Detect from a repository URL by shallow-cloning it into a temp dir. */
+export async function detectRepo(repoUrl: string, branch?: string): Promise<DetectResult> {
+  const evidence: string[] = [];
+  const notes: string[] = [];
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'dockyard-detect-'));
+  try {
+    const args = ['clone', '--depth', '1'];
+    if (branch) args.push('--branch', branch);
+    args.push(authUrl(repoUrl), dir);
+    let actualBranch: string | null = branch || null;
+    const unknown = (notes: string[]): DetectResult => ({
+      kind: 'repo',
+      runtime: 'unknown',
+      label: 'Unknown',
+      dockerfile: null,
+      buildCommand: null,
+      startCommand: null,
+      port: 3000,
+      healthcheckPath: '/',
+      branch: actualBranch,
+      evidence,
+      notes,
+    });
+    try {
+      await run('git', args, undefined, 60_000);
+      evidence.push('cloned repository');
+    } catch (err: any) {
+      if (!branch) {
+        return unknown([`Could not clone the repository: ${err.message}`]);
+      }
+      // The requested branch may not exist (the repo may default to master or
+      // another name). Retry against the repo's default branch and report it.
+      try {
+        await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+        await fs.mkdir(dir, { recursive: true });
+        await run('git', ['clone', '--depth', '1', authUrl(repoUrl), dir], undefined, 60_000);
+        evidence.push(`branch "${branch}" not found — using the repo default branch`);
+        actualBranch = null;
+        try {
+          actualBranch =
+            (await run('git', ['-C', dir, 'rev-parse', '--abbrev-ref', 'HEAD'])).trim() || null;
+        } catch {
+          /* ignore */
+        }
+        if (actualBranch) {
+          evidence.push(`default branch is "${actualBranch}"`);
+          notes.push(`Branch "${branch}" does not exist; detected "${actualBranch}" instead.`);
+        }
+      } catch (retryErr: any) {
+        return unknown([`Could not clone the repository: ${retryErr.message}`]);
+      }
+    }
+
+    const has = async (name: string) => {
+      try {
+        await fs.access(path.join(dir, name));
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const read = async (name: string) => {
+      try {
+        return await fs.readFile(path.join(dir, name), 'utf8');
+      } catch {
+        return null;
+      }
+    };
+
+    // Dockerfile wins if present — Render sets Language to Docker in that case.
+    for (const df of ['Dockerfile', 'dockerfile']) {
+      if (await has(df)) {
+        evidence.push(`${df} found at repo root`);
+        return {
+          kind: 'repo',
+          runtime: 'dockerfile',
+          label: 'Docker',
+          dockerfile: df,
+          buildCommand: null,
+          startCommand: null,
+          port: await dockerfilePort(await read(df)),
+          healthcheckPath: '/',
+          branch: actualBranch,
+          evidence,
+          notes: ['Builds from your Dockerfile; no build command applies.'],
+        };
+      }
+    }
+
+    const pkgRaw = await read('package.json');
+    if (pkgRaw) {
+      let pkg: any = {};
+      try {
+        pkg = JSON.parse(pkgRaw);
+      } catch {
+        notes.push('package.json is not valid JSON');
+      }
+      const scripts = pkg.scripts || {};
+      evidence.push('package.json found');
+      const lock =
+        (await has('package-lock.json'))
+          ? 'npm ci'
+          : (await has('pnpm-lock.yaml'))
+            ? 'pnpm install'
+            : (await has('yarn.lock'))
+              ? 'yarn install'
+              : 'npm install';
+      const build = scripts.build ? `npm run build` : null;
+      let start: string | null = null;
+      if (scripts.start) start = 'npm start';
+      else {
+        for (const f of ['index.js', 'server.js', 'app.js', 'main.js', 'index.mjs', 'server.mjs']) {
+          if (await has(f)) {
+            start = `node ${f}`;
+            evidence.push(`${f} entry point`);
+            break;
+          }
+        }
+      }
+      return {
+        kind: 'repo',
+        runtime: 'node',
+        label: 'Node',
+        dockerfile: null,
+        buildCommand: build,
+        startCommand: start,
+        port: 3000,
+        healthcheckPath: '/',
+        branch: actualBranch,
+        evidence,
+        notes: scripts.start ? ['start script from package.json'] : [],
+      };
+    }
+
+    if ((await has('requirements.txt')) || (await has('pyproject.toml')) || (await has('Pipfile'))) {
+      evidence.push('Python project files found');
+      const hasReq = await has('requirements.txt');
+      const entry = (await has('app.py')) ? 'app.py' : (await has('main.py')) ? 'main.py' : null;
+      return {
+        kind: 'repo',
+        runtime: 'python',
+        label: 'Python',
+        dockerfile: null,
+        buildCommand: hasReq ? 'pip install -r requirements.txt' : null,
+        startCommand: entry ? `python ${entry}` : null,
+        port: 3000,
+        healthcheckPath: '/',
+        branch: actualBranch,
+        evidence,
+        notes: [],
+      };
+    }
+
+    if (await has('go.mod')) {
+      evidence.push('go.mod found');
+      return {
+        kind: 'repo',
+        runtime: 'go',
+        label: 'Go',
+        dockerfile: null,
+        buildCommand: "go build -tags netgo -ldflags '-s -w' -o app",
+        startCommand: './app',
+        port: 3000,
+        healthcheckPath: '/',
+        branch: actualBranch,
+        evidence,
+        notes: [],
+      };
+    }
+
+    if (await has('Cargo.toml')) {
+      evidence.push('Cargo.toml found');
+      return {
+        kind: 'repo',
+        runtime: 'rust',
+        label: 'Rust',
+        dockerfile: null,
+        buildCommand: 'cargo build --release',
+        startCommand: './target/release/app',
+        port: 3000,
+        healthcheckPath: '/',
+        branch: actualBranch,
+        evidence,
+        notes: [],
+      };
+    }
+
+    if (await has('Gemfile')) {
+      evidence.push('Gemfile found');
+      return {
+        kind: 'repo',
+        runtime: 'ruby',
+        label: 'Ruby',
+        dockerfile: null,
+        buildCommand: 'bundle install',
+        startCommand: 'bundle exec puma',
+        port: 3000,
+        healthcheckPath: '/',
+        branch: actualBranch,
+        evidence,
+        notes: [],
+      };
+    }
+
+    if (await has('index.html')) {
+      evidence.push('index.html found — static site');
+      return {
+        kind: 'repo',
+        runtime: 'static',
+        label: 'Static',
+        dockerfile: null,
+        buildCommand: null,
+        startCommand: null,
+        port: 3000,
+        healthcheckPath: '/',
+        branch: actualBranch,
+        evidence,
+        notes: ['Static site served by nginx.'],
+      };
+    }
+
+    notes.push('No known runtime marker found — set the build and start commands manually.');
+    return {
+      kind: 'repo',
+      runtime: 'unknown',
+      label: 'Unknown',
+      dockerfile: null,
+      buildCommand: null,
+      startCommand: null,
+      port: 3000,
+      healthcheckPath: '/',
+      branch: actualBranch,
+      evidence,
+      notes,
+    };
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+/** Pull the first EXPOSE port out of a Dockerfile, if any. */
+async function dockerfilePort(raw: string | null): Promise<number | null> {
+  if (!raw) return null;
+  const m = raw.match(/^\s*EXPOSE\s+(\d+)/im);
+  return m ? Number(m[1]) : null;
+}
+
+/** Detect from a container image reference (EXPOSE port from its config). */
+export async function detectImage(image: string): Promise<DetectResult> {
+  const evidence: string[] = [];
+  const notes: string[] = [];
+  let port: number | null = null;
+  try {
+    port = await detectImagePort(image);
+    if (port) evidence.push(`exposed port ${port} from image config`);
+    else notes.push('Image is not present locally; port could not be detected yet.');
+  } catch {
+    notes.push('Image is not present locally; port could not be detected yet.');
+  }
+  return {
+    kind: 'image',
+    runtime: 'image',
+    label: 'Docker Image',
+    dockerfile: null,
+    buildCommand: null,
+    startCommand: null,
+    port,
+    healthcheckPath: '/',
+    branch: null,
+    evidence,
+    notes,
+  };
+}
+
+export async function detectRoutes(app: FastifyInstance) {
+  app.post('/api/detect', async (req, reply) => {
+    const body = (req.body || {}) as { sourceType?: string; repoUrl?: string; branch?: string; image?: string };
+    if (body.sourceType === 'image') {
+      if (!body.image?.trim()) return reply.code(400).send({ error: 'Image is required' });
+      return detectImage(body.image.trim());
+    }
+    if (!body.repoUrl?.trim()) return reply.code(400).send({ error: 'Repository URL is required' });
+    return detectRepo(body.repoUrl.trim(), body.branch?.trim() || undefined);
+  });
+}

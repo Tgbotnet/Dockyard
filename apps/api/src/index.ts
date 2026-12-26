@@ -6,8 +6,8 @@ import websocket from '@fastify/websocket';
 import fastifyStatic from '@fastify/static';
 import { config } from './config.js';
 import { initDb, query, queryOne } from './db.js';
-import { docker } from './lib/docker.js';
-import { redis, newRedis, CHANNELS } from './lib/redis.js';
+import { docker, removeContainerById } from './lib/docker.js';
+import { redis, newRedis, CHANNELS, publish } from './lib/redis.js';
 import { verifySessionToken } from './lib/crypto.js';
 import { authRoutes, PUBLIC_API_PATHS } from './routes/auth.js';
 import { projectRoutes } from './routes/projects.js';
@@ -18,6 +18,8 @@ import { templateRoutes } from './routes/templates.js';
 import { webhookRoutes } from './routes/webhooks.js';
 import { edgeRoutes } from './routes/edges.js';
 import { healthRoutes } from './routes/health.js';
+import { detectRoutes } from './routes/detect.js';
+import { insightRoutes } from './routes/insights.js';
 import { getTunnelStatus, startCloudflareTunnelWatchdog } from './lib/tunnel.js';
 
 const app = Fastify({ logger: { level: process.env.LOG_LEVEL || 'info' }, bodyLimit: 5 * 1024 * 1024 });
@@ -103,6 +105,8 @@ async function main() {
   await app.register(webhookRoutes);
   await app.register(edgeRoutes);
   await app.register(healthRoutes);
+  await app.register(detectRoutes);
+  await app.register(insightRoutes);
 
   // ---- deployments ----
   app.get('/api/deployments/:id', async (req, reply) => {
@@ -117,6 +121,31 @@ async function main() {
     const dep = await queryOne('SELECT id FROM deployments WHERE id = $1', [id]);
     if (!dep) return reply.code(404).send({ error: 'Deployment not found' });
     return query('SELECT id, message, created_at FROM build_logs WHERE deployment_id = $1 ORDER BY id ASC', [id]);
+  });
+
+  // Remove a deployment record. Its container is removed first so a deleted
+  // deployment can never leave a running container behind; the active deployment
+  // is refused unless the caller asks for it explicitly (force), because deleting
+  // it would leave the service without a running deployment.
+  app.delete('/api/deployments/:id', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const force = (req.query as any)?.force === 'true';
+    const dep = await queryOne('SELECT * FROM deployments WHERE id = $1', [id]);
+    if (!dep) return reply.code(404).send({ error: 'Deployment not found' });
+    if (dep.status === 'active' && !force) {
+      return reply.code(409).send({
+        error: 'This deployment is active. Stop the service or deploy a newer version before deleting it.',
+      });
+    }
+    if (dep.container_id) {
+      await removeContainerById(dep.container_id);
+    }
+    await query('DELETE FROM deployments WHERE id = $1', [id]);
+    await publish(
+      CHANNELS.envEvents(dep.environment_id),
+      JSON.stringify({ type: 'deployment', serviceId: dep.service_id, status: 'removed', deploymentId: id })
+    );
+    return { ok: true };
   });
 
   // ---- WebSocket: live build logs ----
@@ -264,10 +293,34 @@ async function main() {
   // ---- static web UI (production build) ----
   const indexHtml = `${config.webDist}/index.html`;
   if (config.serveWeb && fs.existsSync(indexHtml)) {
-    await app.register(fastifyStatic, { root: config.webDist, wildcard: false });
+    await app.register(fastifyStatic, {
+      root: config.webDist,
+      wildcard: false,
+      // Our setHeaders sets cache-control itself; the plugin default (max-age=0)
+      // would otherwise overwrite it.
+      cacheControl: false,
+      setHeaders(res, filePath) {
+        // Hashed asset filenames change on every build, so they can be cached hard.
+        // index.html must never be cached: it is what points the browser at the
+        // current asset names, and a cached copy keeps loading the old UI.
+        if (/[\\/]assets[\\/]/.test(filePath)) {
+          res.setHeader('cache-control', 'public, max-age=31536000, immutable');
+        } else {
+          res.setHeader('cache-control', 'no-cache, no-store, must-revalidate');
+        }
+      },
+    });
     app.setNotFoundHandler((req, reply) => {
       const url = req.raw.url || '';
-      if (url.startsWith('/api/') || url.startsWith('/ws/')) {
+      // Never answer an API call, a socket, or a missing static file with the
+      // SPA shell. A stale page asking for an old asset name must get a real 404
+      // (so it reloads) instead of HTML with status 200.
+      if (
+        url.startsWith('/api/') ||
+        url.startsWith('/ws/') ||
+        url.startsWith('/assets/') ||
+        /\.[a-z0-9]+(\?|$)/i.test(url)
+      ) {
         return reply.code(404).send({ error: 'Not found' });
       }
       if (req.method === 'GET') return reply.type('text/html').sendFile('index.html');

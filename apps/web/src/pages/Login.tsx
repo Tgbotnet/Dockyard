@@ -25,7 +25,7 @@ export default function Login({ onLogin }: { onLogin: () => void }) {
   }
 
   return (
-    <div className="relative flex h-full items-center justify-center overflow-hidden bg-ink-900 px-4">
+    <div className="page-enter relative flex h-full items-center justify-center overflow-hidden bg-ink-900 px-4">
       <div className="nebula" />
       <div className="canvas-dots opacity-70" />
       <div className="relative w-full max-w-[380px]">
@@ -86,7 +86,7 @@ export default function Login({ onLogin }: { onLogin: () => void }) {
           <button
             type="submit"
             disabled={busy || !username || !password}
-            className="btn-primary mt-4 flex h-10 w-full items-center justify-center gap-2 rounded-[10px] text-[13px] font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+            className="btn-sheen btn-primary mt-4 flex h-10 w-full items-center justify-center gap-2 rounded-[10px] text-[13px] font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
           >
             {busy && <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white/70 border-t-transparent" />}
             {busy ? 'Signing in…' : 'Sign in'}

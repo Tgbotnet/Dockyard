@@ -197,7 +197,7 @@ export async function serviceRoutes(app: FastifyInstance) {
     if (body.dockerfilePath !== undefined) set('dockerfile_path', body.dockerfilePath || null);
     if (body.image !== undefined) set('image', body.image || null);
     if (body.startCommand !== undefined) set('start_command', body.startCommand || null);
-    if (body.buildCommand !== undefined) set('build_command', body.build_command || null);
+    if (body.buildCommand !== undefined) set('build_command', body.buildCommand || null);
     if (body.port !== undefined) {
       if (body.port === null || body.port === '' || body.port === 0) set('port', null);
       else {

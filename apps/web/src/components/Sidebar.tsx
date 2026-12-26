@@ -1,11 +1,11 @@
 import { useNavigate } from 'react-router-dom';
-import { Activity, ChevronsUpDown, FolderGit2, LogOut, Menu, Plus, X } from 'lucide-react';
+import { Activity, ChevronsUpDown, FolderGit2, Gauge, History, Layers, LogOut, Menu, Plus, X } from 'lucide-react';
 import { timeAgo } from '../api';
 import type { Project } from '../types';
 import Logo from './Logo';
 
 interface Props {
-  active: 'projects' | 'health';
+  active: 'projects' | 'health' | 'activity' | 'usage' | 'templates';
   projects: Project[];
   me: { user: string; lastLogin: { username: string; at: string } | null } | null;
   onNewProject: () => void;
@@ -63,7 +63,7 @@ export default function Sidebar({
       <nav className="mt-1 space-y-0.5 px-2.5">
         <button
           onClick={() => go('/')}
-          className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] transition-colors duration-150 ${
+          className={`nav-item flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] ${
             active === 'projects'
               ? 'bg-ink-800 font-medium text-ink-100'
               : 'text-ink-400 hover:bg-ink-800/70 hover:text-ink-100'
@@ -73,7 +73,7 @@ export default function Sidebar({
         </button>
         <button
           onClick={() => go('/health')}
-          className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] transition-colors duration-150 ${
+          className={`nav-item flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] ${
             active === 'health'
               ? 'bg-ink-800 font-medium text-ink-100'
               : 'text-ink-400 hover:bg-ink-800/70 hover:text-ink-100'
@@ -82,11 +82,41 @@ export default function Sidebar({
           <Activity size={15} className={active === 'health' ? 'text-brand-300' : ''} /> Database health
         </button>
         <button
+          onClick={() => go('/activity')}
+          className={`nav-item flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] ${
+            active === 'activity'
+              ? 'bg-ink-800 font-medium text-ink-100'
+              : 'text-ink-400 hover:bg-ink-800/70 hover:text-ink-100'
+          }`}
+        >
+          <History size={15} className={active === 'activity' ? 'text-brand-300' : ''} /> Activity
+        </button>
+        <button
+          onClick={() => go('/observability')}
+          className={`nav-item flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] ${
+            active === 'usage'
+              ? 'bg-ink-800 font-medium text-ink-100'
+              : 'text-ink-400 hover:bg-ink-800/70 hover:text-ink-100'
+          }`}
+        >
+          <Gauge size={15} className={active === 'usage' ? 'text-brand-300' : ''} /> Observability
+        </button>
+        <button
+          onClick={() => go('/templates')}
+          className={`nav-item flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] ${
+            active === 'templates'
+              ? 'bg-ink-800 font-medium text-ink-100'
+              : 'text-ink-400 hover:bg-ink-800/70 hover:text-ink-100'
+          }`}
+        >
+          <Layers size={15} className={active === 'templates' ? 'text-brand-300' : ''} /> Templates
+        </button>
+        <button
           onClick={() => {
             onNewProject();
             onMobileClose?.();
           }}
-          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] text-ink-400 transition-colors duration-150 hover:bg-ink-800/70 hover:text-ink-100"
+          className="nav-item flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] text-ink-400 hover:bg-ink-800/70 hover:text-ink-100"
         >
           <Plus size={15} /> New project
         </button>
@@ -102,7 +132,7 @@ export default function Sidebar({
             <button
               key={p.id}
               onClick={() => go(`/projects/${p.id}`)}
-              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12px] text-ink-400 transition-colors duration-150 hover:bg-ink-800/60 hover:text-ink-100"
+              className="nav-item flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12px] text-ink-400 hover:bg-ink-800/60 hover:text-ink-100"
             >
               <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[5px] bg-ink-800 text-[9px] font-semibold uppercase text-ink-300">
                 {p.name.slice(0, 1)}

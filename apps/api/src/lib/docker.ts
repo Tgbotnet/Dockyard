@@ -39,6 +39,30 @@ export function envNetworkName(environmentId: string): string {
   return `railway-${environmentId}`;
 }
 
+/**
+ * Attach the container this process runs in (the API/worker) to a network so it
+ * can reach the containers it deploys. The health probe below dials the
+ * container's IP on its environment network — without this the process is only
+ * on the compose network and every check times out.
+ */
+async function attachSelfToNetwork(networkName: string): Promise<void> {
+  let self: string;
+  try {
+    self = (await import('node:os')).hostname();
+  } catch {
+    return;
+  }
+  if (!self || self.length < 12) return; // not running in a container
+  try {
+    await docker.getNetwork(networkName).connect({ Container: self });
+  } catch (err: any) {
+    // 403 = already connected; any other failure is non-fatal for the deploy.
+    if (err?.statusCode !== 403) {
+      console.warn(`[docker] could not attach self to ${networkName}: ${err?.message || err}`);
+    }
+  }
+}
+
 export function ensureNetwork(environmentId: string, projectId?: string) {
   const name = envNetworkName(environmentId);
   return ensureNamedNetwork(name, { 'railclone.project_id': projectId || '' });
@@ -218,6 +242,7 @@ export async function startContainer(
 ): Promise<StartedContainer> {
   const envNet = envNetworkName(spec.environmentId);
   await ensureNetwork(spec.environmentId, spec.projectId);
+  await attachSelfToNetwork(envNet);
   await ensureNamedNetwork(config.traefikNetwork);
   for (const v of spec.volumes) await ensureVolume(v.dockerName);
 

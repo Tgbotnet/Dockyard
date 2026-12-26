@@ -96,6 +96,7 @@ export interface CanvasData {
 
 export interface ServiceDetail extends Service {
   environmentId: string;
+  hasWebhookSecret?: boolean;
   domains: Domain[];
   volumes: Volume[];
   deployments: Deployment[];

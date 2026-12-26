@@ -18,10 +18,36 @@ export async function getTunnelStatus(): Promise<TunnelStatus> {
     const info = await docker.getContainer(TUNNEL_CONTAINER).inspect();
     // A restart loop still reports Running=true; treat it as stopped so the
     // watchdog can recreate the container.
-    return info.State?.Running && !info.State?.Restarting ? 'running' : 'stopped';
+    if (!info.State?.Running || info.State?.Restarting) return 'stopped';
+    // Running is not connected: cloudflared keeps retrying forever when it
+    // cannot reach Cloudflare's edge. Only call it running when the log shows
+    // a registered edge connection and no later failure.
+    const connected = await tunnelConnected();
+    return connected ? 'running' : 'stopped';
   } catch (err: any) {
     if (err?.statusCode === 404) return 'missing';
     return 'error';
+  }
+}
+
+/** True when cloudflared's recent log shows a registered edge connection. */
+async function tunnelConnected(): Promise<boolean> {
+  try {
+    const c = docker.getContainer(TUNNEL_CONTAINER);
+    const buf = await c.logs({ stdout: true, stderr: true, tail: 60 });
+    const lines = String(buf)
+      .split('\n')
+      .map((l) => l.replace(/^[^\x20-\x7e]+/, '').trim())
+      .filter(Boolean);
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const line = lines[i];
+      if (/Registered tunnel connection/.test(line)) return true;
+      if (/Connection terminated|Failed to dial|network is unreachable/.test(line)) return false;
+    }
+    return false;
+  } catch {
+    // No logs yet: fall back to the container state.
+    return true;
   }
 }
 
@@ -35,7 +61,9 @@ async function startOrCreate(): Promise<'started' | 'already_running'> {
     const hasSameToken = (info.Config?.Env || []).includes(`TUNNEL_TOKEN=${token}`);
     const usesHostNetwork = info.HostConfig?.NetworkMode === 'host';
     const runsAsRoot = info.Config?.User === '0';
-    if (hasSameToken && usesHostNetwork && runsAsRoot && !info.State?.Restarting) {
+    const cmd = (info.Config?.Cmd || []).join(' ');
+    const pinnedIpv4 = cmd.includes('--edge-ip-version 4') || cmd.includes('--edge-ip-version=4');
+    if (hasSameToken && usesHostNetwork && runsAsRoot && pinnedIpv4 && !info.State?.Restarting) {
       if (info.State?.Running) return 'already_running';
       await existing.start();
       return 'started';
@@ -52,7 +80,19 @@ async function startOrCreate(): Promise<'started' | 'already_running'> {
   const container = await docker.createContainer({
     name: TUNNEL_CONTAINER,
     Image: config.cloudflareTunnelImage,
-    Cmd: ['tunnel', '--no-autoupdate', 'run'],
+    // This host has no IPv6 route. cloudflared resolves Cloudflare's edge to
+    // IPv6 and every QUIC dial then fails with "network is unreachable", so the
+    // tunnel never registers a connector and the Cloudflare dashboard lists it
+    // as offline. Pin IPv4 + HTTP/2, which is the path that actually works here.
+    Cmd: [
+      'tunnel',
+      '--no-autoupdate',
+      '--edge-ip-version',
+      '4',
+      '--protocol',
+      'http2',
+      'run',
+    ],
     // Some Docker sandboxes (nested Docker-in-Docker) block non-root reads of
     // /etc/resolv.conf and the CA bundle. Root avoids DNS/TLS failures there.
     User: '0',
