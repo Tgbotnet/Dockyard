@@ -23,12 +23,24 @@ ENV NODE_ENV=production \
     WEB_DIST=/app/apps/web/dist \
     BUILD_DIR=/tmp/railclone-builds
 
-# git = clone repos, docker-cli = needed by nixpacks, bash/curl = nixpacks installer
+# git = clone repos, docker-cli = needed by nixpacks, bash/curl = nixpacks installer.
+# Nixpacks is optional: the worker has a built-in fallback builder, so a failed
+# download must not fail the image build. Pick the binary for the target CPU.
 RUN apk add --no-cache git docker-cli bash curl \
-    && curl -sSL -o /tmp/nixpacks.tgz "https://github.com/railwayapp/nixpacks/releases/download/v1.41.0/nixpacks-v1.41.0-x86_64-unknown-linux-musl.tar.gz" \
-    && tar -xzf /tmp/nixpacks.tgz -C /usr/local/bin nixpacks \
-    && chmod +x /usr/local/bin/nixpacks \
-    && rm -f /tmp/nixpacks.tgz
+    && arch="$(uname -m)" \
+    && case "$arch" in \
+         x86_64|amd64) np_arch="x86_64" ;; \
+         aarch64|arm64) np_arch="aarch64" ;; \
+         *) np_arch="" ;; \
+       esac \
+    && if [ -n "$np_arch" ]; then \
+         curl -fsSL --retry 3 --connect-timeout 20 -o /tmp/nixpacks.tgz \
+           "https://github.com/railwayapp/nixpacks/releases/download/v1.41.0/nixpacks-v1.41.0-${np_arch}-unknown-linux-musl.tar.gz" \
+         && tar -xzf /tmp/nixpacks.tgz -C /usr/local/bin nixpacks \
+         && chmod +x /usr/local/bin/nixpacks \
+         && rm -f /tmp/nixpacks.tgz \
+         || echo "nixpacks download failed (arch $arch); worker will use the built-in builder"; \
+       else echo "nixpacks not available for arch $arch; worker will use the built-in builder"; fi
 
 COPY --from=build /app/package.json ./package.json
 COPY --from=build /app/node_modules ./node_modules

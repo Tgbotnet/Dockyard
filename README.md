@@ -118,6 +118,19 @@ that database: projects, environments, services, deployments, volumes, domains, 
 variables, login events. If `DATABASE_URL` is empty, `install.sh` starts the bundled local Postgres
 container (`docker compose --profile local-db up -d`).
 
+### Redis (external or local)
+
+Set `REDIS_URL` in `.env` to any Redis-compatible URL (`redis://` or `rediss://`, for example a
+managed Redis/Valkey):
+
+```env
+REDIS_URL=rediss://default:password@cache.example.com:6379
+```
+
+When `REDIS_URL` is set, Docker Compose does not start the local `redis` service. If `REDIS_URL` is
+empty, `install.sh` starts the bundled local Redis (`docker compose --profile local-redis up -d`) and
+the API uses `redis://redis:6379`.
+
 Secret values are encrypted at rest with **AES-256-GCM** using `APP_ENCRYPTION_KEY`: environment
 variable values and webhook secrets. Passwords are never stored in the database: the admin password
 is read from `.env` and compared in constant time. Successful and failed logins are recorded in
@@ -218,7 +231,7 @@ the zero-downtime swap. The previous active deployment is marked `rolled_back`.
 | `APP_ENCRYPTION_KEY` | dev value | AES-256-GCM key for variables and webhook secrets — set a long random value |
 | `SESSION_SECRET` | dev value | HMAC key for session cookies |
 | `DATABASE_URL` | local Postgres (see `.env.example`) | PostgreSQL connection URL for all data; set your external DB here |
-| `REDIS_URL` | `redis://localhost:6379` | Queue + pub/sub |
+| `REDIS_URL` | `redis://localhost:6379` (compose: `redis://redis:6379`, local profile) | Queue + pub/sub; set an external Redis URL to skip the local Redis container |
 | `CLOUDFLARE_TUNNEL_TOKEN` | empty | Cloudflare Tunnel token; when set, a cloudflared container starts automatically |
 | `CLOUDFLARE_TUNNEL_IMAGE` | `cloudflare/cloudflared:latest` | Image used for the tunnel container |
 | `PUBLIC_BASE_DOMAIN` | `up.local` | Base domain for generated service URLs |

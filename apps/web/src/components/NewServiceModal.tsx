@@ -86,13 +86,13 @@ export default function NewServiceModal({ open, initialMode, projectId, environm
 
   return (
     <div
-      className="animate-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-[3px]"
+      className="animate-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 backdrop-blur-[3px] sm:p-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <form onSubmit={submit} className="animate-pop-in w-full max-w-[520px] overflow-hidden rounded-[14px] border border-ink-700 bg-ink-850 shadow-[0_24px_80px_rgba(5,3,12,0.65)]">
-        <div className="flex items-center justify-between border-b border-ink-800 px-5 py-4">
+      <form onSubmit={submit} className="animate-pop-in max-h-[92dvh] w-full max-w-[520px] overflow-y-auto rounded-[14px] border border-ink-700 bg-ink-850 shadow-[0_24px_80px_rgba(5,3,12,0.65)]">
+        <div className="flex items-center justify-between border-b border-ink-800 px-4 py-4 sm:px-5">
           <h2 className="text-[15px] font-semibold text-ink-100">Add a service</h2>
           <button
             type="button"
@@ -103,8 +103,8 @@ export default function NewServiceModal({ open, initialMode, projectId, environm
           </button>
         </div>
 
-        <div className="space-y-4 p-5">
-          <div className="grid grid-cols-2 gap-2">
+        <div className="space-y-4 p-4 sm:p-5">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             <button
               type="button"
               onClick={() => setMode('image')}
@@ -172,7 +172,7 @@ export default function NewServiceModal({ open, initialMode, projectId, environm
                   className={`${FIELD_MONO} placeholder-ink-500`}
                 />
               </div>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <label className={LABEL}>Branch</label>
                   <input
@@ -200,7 +200,7 @@ export default function NewServiceModal({ open, initialMode, projectId, environm
             </>
           )}
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
               <label className={LABEL}>
                 Port <span className="font-normal text-ink-500">(auto-detected)</span>
@@ -233,7 +233,7 @@ export default function NewServiceModal({ open, initialMode, projectId, environm
           )}
         </div>
 
-        <div className="flex items-center justify-end gap-2 border-t border-ink-800 px-5 py-3.5">
+        <div className="flex items-center justify-end gap-2 border-t border-ink-800 px-4 py-3.5 sm:px-5">
           <button
             type="button"
             onClick={onClose}

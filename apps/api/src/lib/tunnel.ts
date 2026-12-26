@@ -16,7 +16,9 @@ export async function getTunnelStatus(): Promise<TunnelStatus> {
   if (!tunnelEnabled()) return 'disabled';
   try {
     const info = await docker.getContainer(TUNNEL_CONTAINER).inspect();
-    return info.State?.Running ? 'running' : 'stopped';
+    // A restart loop still reports Running=true; treat it as stopped so the
+    // watchdog can recreate the container.
+    return info.State?.Running && !info.State?.Restarting ? 'running' : 'stopped';
   } catch (err: any) {
     if (err?.statusCode === 404) return 'missing';
     return 'error';
@@ -32,7 +34,8 @@ async function startOrCreate(): Promise<'started' | 'already_running'> {
     const info = await existing.inspect();
     const hasSameToken = (info.Config?.Env || []).includes(`TUNNEL_TOKEN=${token}`);
     const usesHostNetwork = info.HostConfig?.NetworkMode === 'host';
-    if (hasSameToken && usesHostNetwork) {
+    const runsAsRoot = info.Config?.User === '0';
+    if (hasSameToken && usesHostNetwork && runsAsRoot && !info.State?.Restarting) {
       if (info.State?.Running) return 'already_running';
       await existing.start();
       return 'started';
@@ -50,6 +53,9 @@ async function startOrCreate(): Promise<'started' | 'already_running'> {
     name: TUNNEL_CONTAINER,
     Image: config.cloudflareTunnelImage,
     Cmd: ['tunnel', '--no-autoupdate', 'run'],
+    // Some Docker sandboxes (nested Docker-in-Docker) block non-root reads of
+    // /etc/resolv.conf and the CA bundle. Root avoids DNS/TLS failures there.
+    User: '0',
     Env: [`TUNNEL_TOKEN=${token}`],
     Labels: {
       'railclone.managed': 'true',

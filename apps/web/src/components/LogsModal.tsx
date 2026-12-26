@@ -138,13 +138,13 @@ export default function LogsModal({ deploymentId, serviceId, environmentId, titl
 
   return (
     <div
-      className="animate-fade-in fixed inset-0 z-40 flex items-center justify-center bg-black/65 p-4 backdrop-blur-[3px]"
+      className="animate-fade-in fixed inset-0 z-40 flex items-center justify-center bg-black/65 p-2 backdrop-blur-[3px] sm:p-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="animate-pop-in flex h-[78vh] w-full max-w-5xl flex-col overflow-hidden rounded-[14px] border border-ink-700 bg-ink-850 shadow-[0_24px_80px_rgba(5,3,12,0.65)]">
-        <div className="flex items-center justify-between border-b border-ink-800 px-5 py-3.5">
+      <div className="animate-pop-in flex h-[88dvh] w-full max-w-5xl flex-col overflow-hidden rounded-[14px] border border-ink-700 bg-ink-850 shadow-[0_24px_80px_rgba(5,3,12,0.65)] sm:h-[78vh]">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-ink-800 px-3 py-3 sm:px-5 sm:py-3.5">
           <div className="flex min-w-0 items-center gap-3">
             <Terminal size={16} className="shrink-0 text-brand-300" />
             <div className="min-w-0">
@@ -152,11 +152,11 @@ export default function LogsModal({ deploymentId, serviceId, environmentId, titl
               <div className="truncate font-mono text-[10px] text-ink-500">{deploymentId}</div>
             </div>
           </div>
-          <div className="flex shrink-0 items-center gap-2">
-            <div className="flex rounded-md border border-ink-700 bg-ink-900 p-0.5 text-[12px]">
+          <div className="flex min-w-0 shrink-0 items-center gap-1.5 sm:gap-2">
+            <div className="flex rounded-md border border-ink-700 bg-ink-900 p-0.5 text-[11px] sm:text-[12px]">
               <button
                 onClick={() => setTab('build')}
-                className={`rounded px-3 py-1 transition-colors ${
+                className={`whitespace-nowrap rounded px-2 py-1 transition-colors sm:px-3 ${
                   tab === 'build' ? 'bg-ink-700 text-ink-100' : 'text-ink-400 hover:text-ink-100'
                 }`}
               >
@@ -164,7 +164,7 @@ export default function LogsModal({ deploymentId, serviceId, environmentId, titl
               </button>
               <button
                 onClick={() => setTab('runtime')}
-                className={`flex items-center gap-1.5 rounded px-3 py-1 transition-colors ${
+                className={`flex items-center gap-1.5 whitespace-nowrap rounded px-2 py-1 transition-colors sm:px-3 ${
                   tab === 'runtime' ? 'bg-ink-700 text-ink-100' : 'text-ink-400 hover:text-ink-100'
                 }`}
               >
@@ -181,7 +181,7 @@ export default function LogsModal({ deploymentId, serviceId, environmentId, titl
           </div>
         </div>
 
-        <div className="flex items-center gap-3 border-b border-ink-800 px-5 py-2.5">
+        <div className="flex flex-wrap items-center gap-2 border-b border-ink-800 px-3 py-2.5 sm:gap-3 sm:px-5">
           <div className="flex h-8 flex-1 items-center gap-2 rounded-md border border-ink-700 bg-ink-900 px-2.5">
             <Search size={13} className="text-ink-500" />
             <input
@@ -219,7 +219,7 @@ export default function LogsModal({ deploymentId, serviceId, environmentId, titl
 
         <div
           ref={scrollRef}
-          className="flex-1 overflow-y-auto bg-ink-950 px-5 py-3.5 font-mono text-[12px] leading-[1.7]"
+          className="flex-1 overflow-y-auto bg-ink-950 px-3 py-3 font-mono text-[11px] leading-[1.7] sm:px-5 sm:py-3.5 sm:text-[12px]"
         >
           {filtered.length === 0 ? (
             <div className="py-10 text-center text-[12px] text-ink-500">
@@ -233,7 +233,7 @@ export default function LogsModal({ deploymentId, serviceId, environmentId, titl
             </div>
           ) : (
             filtered.map((l, i) => (
-              <div key={i} className="flex gap-3">
+              <div key={i} className="flex gap-2 sm:gap-3">
                 <span className="shrink-0 select-none text-ink-500">{formatTs(l.ts)}</span>
                 <span className={`whitespace-pre-wrap break-all ${levelClass(l.line)}`}>{l.line}</span>
               </div>

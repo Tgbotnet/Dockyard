@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { api, formatBytes, timeAgo } from '../api';
 import type { Project } from '../types';
-import Sidebar from '../components/Sidebar';
+import Sidebar, { MobileTopBar } from '../components/Sidebar';
 
 interface PgHealth {
   status: 'ok' | 'error';
@@ -132,6 +132,7 @@ export default function HealthPage({ onLogout }: { onLogout: () => void }) {
   const [me, setMe] = useState<{ user: string; lastLogin: { username: string; at: string } | null } | null>(null);
   const [error, setError] = useState('');
   const [spinning, setSpinning] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -182,19 +183,26 @@ export default function HealthPage({ onLogout }: { onLogout: () => void }) {
         active="health"
         projects={projects}
         me={me}
-        onNewProject={() => navigate('/')}
+        onNewProject={() => {
+          setMenuOpen(false);
+          navigate('/');
+        }}
         onLogout={logout}
+        mobileOpen={menuOpen}
+        onMobileClose={() => setMenuOpen(false)}
       />
 
-      <main className="relative flex-1 overflow-y-auto">
+      <main className="relative flex flex-1 flex-col overflow-hidden">
+        <MobileTopBar onMenu={() => setMenuOpen(true)} />
+        <div className="relative flex-1 overflow-y-auto">
         <div className="nebula" />
-        <div className="relative mx-auto max-w-[1240px] px-8 py-8">
-          <div className="animate-fade-in flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <h1 className="font-display text-[28px] font-semibold leading-[1.12] tracking-[-0.02em] text-ink-100">
+        <div className="relative mx-auto max-w-[1240px] px-4 py-5 sm:px-6 sm:py-7 lg:px-8 lg:py-8">
+          <div className="animate-fade-in flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0">
+              <h1 className="font-display text-[24px] font-semibold leading-[1.12] tracking-[-0.02em] text-ink-100 sm:text-[28px]">
                 Database Health
               </h1>
-              <p className="mt-1.5 flex items-center gap-2 text-[12px] text-ink-400">
+              <p className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-ink-400">
                 <span
                   className={`h-1.5 w-1.5 rounded-full ${
                     data ? (allOk ? 'bg-ok-400' : 'bg-err-400') : 'bg-ink-500'
@@ -211,7 +219,7 @@ export default function HealthPage({ onLogout }: { onLogout: () => void }) {
             </div>
             <button
               onClick={refresh}
-              className="flex h-9 items-center gap-1.5 rounded-[10px] border border-ink-700 bg-ink-850 px-3.5 text-[13px] text-ink-200 transition-colors duration-150 hover:border-ink-600 hover:bg-ink-800"
+              className="flex h-9 shrink-0 items-center gap-1.5 rounded-[10px] border border-ink-700 bg-ink-850 px-3.5 text-[13px] text-ink-200 transition-colors duration-150 hover:border-ink-600 hover:bg-ink-800"
             >
               <RefreshCw size={14} className={spinning ? 'animate-spin' : ''} /> Refresh
             </button>
@@ -508,6 +516,7 @@ export default function HealthPage({ onLogout }: { onLogout: () => void }) {
               </div>
             </>
           )}
+        </div>
         </div>
       </main>
     </div>

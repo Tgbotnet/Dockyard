@@ -45,13 +45,20 @@ source .env
 set +a
 
 # --- build + start ---
+PROFILE_ARGS=()
 if [ -n "${DATABASE_URL:-}" ]; then
   info "Using external PostgreSQL from DATABASE_URL."
-  docker compose up -d --build
 else
   info "DATABASE_URL is empty — using bundled local Postgres (profile: local-db)."
-  docker compose --profile local-db up -d --build
+  PROFILE_ARGS+=(--profile local-db)
 fi
+if [ -n "${REDIS_URL:-}" ]; then
+  info "Using external Redis from REDIS_URL."
+else
+  info "REDIS_URL is empty — using bundled local Redis (profile: local-redis)."
+  PROFILE_ARGS+=(--profile local-redis)
+fi
+docker compose "${PROFILE_ARGS[@]}" up -d --build
 
 info "Waiting for the API to become healthy…"
 for i in $(seq 1 60); do
@@ -73,6 +80,7 @@ HOST="${PUBLIC_HOST:-localhost}"
 USER_NAME="${ADMIN_USERNAME:-admin}"
 PASS="${ADMIN_PASSWORD:-railway}"
 if [ -n "${DATABASE_URL:-}" ]; then DB_INFO="external PostgreSQL"; else DB_INFO="local Postgres container"; fi
+if [ -n "${REDIS_URL:-}" ]; then REDIS_INFO="external Redis"; else REDIS_INFO="local Redis container"; fi
 if [ -n "${CLOUDFLARE_TUNNEL_TOKEN:-}" ]; then TUNNEL_INFO="enabled (cloudflared starts with the API)"; else TUNNEL_INFO="not configured"; fi
 
 cat <<EOF
@@ -83,6 +91,7 @@ cat <<EOF
   Login username   ${USER_NAME}
   Login password   ${PASS}
   Database         ${DB_INFO}
+  Redis            ${REDIS_INFO}
   Cloudflare       Tunnel ${TUNNEL_INFO}
 
   Proxy            http://localhost:${PROXY_PORT}

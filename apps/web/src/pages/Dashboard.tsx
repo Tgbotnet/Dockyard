@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { Box, Database, GitBranch, Globe, LayoutGrid, List, Plus, Trash2, X } from 'lucide-react';
 import { api, timeAgo } from '../api';
 import type { CanvasData, Project } from '../types';
-import Sidebar from '../components/Sidebar';
+import Sidebar, { MobileTopBar } from '../components/Sidebar';
 
 interface Preview {
   envName: string;
@@ -43,6 +43,7 @@ export default function Dashboard({ onLogout }: { onLogout: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [creating, setCreating] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [view, setView] = useState<'grid' | 'list'>('grid');
   const [me, setMe] = useState<{ user: string; lastLogin: { username: string; at: string } | null } | null>(
     null
@@ -138,14 +139,18 @@ export default function Dashboard({ onLogout }: { onLogout: () => void }) {
         me={me}
         onNewProject={() => setCreating(true)}
         onLogout={logout}
+        mobileOpen={menuOpen}
+        onMobileClose={() => setMenuOpen(false)}
       />
 
       {/* Main */}
-      <main className="relative flex-1 overflow-y-auto">
+      <main className="relative flex flex-1 flex-col overflow-hidden">
+        <MobileTopBar onMenu={() => setMenuOpen(true)} />
+        <div className="relative flex-1 overflow-y-auto">
         <div className="nebula" />
-        <div className="relative mx-auto max-w-[1240px] px-8 py-8">
-          <div className="animate-fade-in flex items-center justify-between gap-4">
-            <h1 className="font-display text-[28px] font-semibold leading-[1.12] tracking-[-0.02em] text-ink-100">
+        <div className="relative mx-auto max-w-[1240px] px-4 py-5 sm:px-6 sm:py-7 lg:px-8 lg:py-8">
+          <div className="animate-fade-in flex items-center justify-between gap-3">
+            <h1 className="font-display text-[24px] font-semibold leading-[1.12] tracking-[-0.02em] text-ink-100 sm:text-[28px]">
               Projects
             </h1>
             <button
@@ -156,12 +161,12 @@ export default function Dashboard({ onLogout }: { onLogout: () => void }) {
             </button>
           </div>
 
-          <div className="mt-3 flex items-center gap-3 text-[12px] text-ink-500">
+          <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 text-[12px] text-ink-500">
             <span className="tabular-nums">
               {projects.length} Project{projects.length === 1 ? '' : 's'}
             </span>
-            <span className="text-ink-700">|</span>
-            <span>Sort by: Recently created</span>
+            <span className="hidden text-ink-700 sm:inline">|</span>
+            <span className="hidden sm:inline">Sort by: Recently created</span>
             <div className="ml-auto flex items-center gap-0.5 rounded-lg border border-ink-700 bg-ink-850 p-0.5">
               <button
                 onClick={() => setView('grid')}
@@ -187,7 +192,7 @@ export default function Dashboard({ onLogout }: { onLogout: () => void }) {
           {creating && (
             <form
               onSubmit={create}
-              className="animate-slide-down mt-4 flex items-center gap-2 rounded-xl border border-ink-700 bg-ink-850 p-2 shadow-[0_16px_40px_rgba(5,3,12,0.4)]"
+              className="animate-slide-down mt-4 flex flex-col gap-2 rounded-xl border border-ink-700 bg-ink-850 p-2 shadow-[0_16px_40px_rgba(5,3,12,0.4)] sm:flex-row sm:items-center"
             >
               <input
                 ref={inputRef}
@@ -200,7 +205,7 @@ export default function Dashboard({ onLogout }: { onLogout: () => void }) {
               <button
                 type="submit"
                 disabled={busy || !name.trim()}
-                className="btn-primary h-9 rounded-lg px-3.5 text-[13px] font-semibold text-white disabled:opacity-50"
+                className="btn-primary h-9 shrink-0 rounded-lg px-3.5 text-[13px] font-semibold text-white disabled:opacity-50"
               >
                 {busy ? 'Creating…' : 'Create'}
               </button>
@@ -271,7 +276,7 @@ export default function Dashboard({ onLogout }: { onLogout: () => void }) {
                       <button
                         onClick={(e) => remove(p, e)}
                         title="Delete project"
-                        className="rounded-md p-1.5 text-ink-500 opacity-0 transition-all duration-150 hover:bg-err-950 hover:text-err-300 group-hover:opacity-100"
+                        className="rounded-md p-1.5 text-ink-500 opacity-100 transition-all duration-150 hover:bg-err-950 hover:text-err-300 sm:opacity-0 sm:group-hover:opacity-100"
                       >
                         <Trash2 size={14} />
                       </button>
@@ -345,7 +350,7 @@ export default function Dashboard({ onLogout }: { onLogout: () => void }) {
                     <button
                       onClick={(e) => remove(p, e)}
                       title="Delete project"
-                      className="rounded-md p-1.5 text-ink-500 opacity-0 transition-all duration-150 hover:bg-err-950 hover:text-err-300 group-hover:opacity-100"
+                      className="rounded-md p-1.5 text-ink-500 opacity-100 transition-all duration-150 hover:bg-err-950 hover:text-err-300 sm:opacity-0 sm:group-hover:opacity-100"
                     >
                       <Trash2 size={14} />
                     </button>
@@ -360,6 +365,7 @@ export default function Dashboard({ onLogout }: { onLogout: () => void }) {
               <Box size={12} /> Select a project to open its canvas
             </div>
           )}
+        </div>
         </div>
       </main>
     </div>

@@ -41,7 +41,7 @@ export default function Login({ onLogin }: { onLogin: () => void }) {
         <form
           key={shake}
           onSubmit={submit}
-          className={`rounded-[14px] border border-ink-700 bg-ink-850/90 p-7 shadow-[0_24px_60px_rgba(5,3,12,0.55)] backdrop-blur ${
+          className={`rounded-[14px] border border-ink-700 bg-ink-850/90 p-5 shadow-[0_24px_60px_rgba(5,3,12,0.55)] backdrop-blur sm:p-7 ${
             shake > 0 && error ? 'animate-shake' : 'animate-pop-in'
           }`}
           style={{ animationDelay: shake > 0 ? undefined : '60ms' }}

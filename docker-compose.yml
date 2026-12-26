@@ -1,7 +1,8 @@
-# RailClone self-hosted stack: API + worker + Redis + Traefik (+ optional local Postgres).
-# Data lives in the PostgreSQL given by DATABASE_URL (.env).
+# RailClone self-hosted stack: API + worker + Traefik (+ optional local Postgres + Redis).
+# Data lives in the PostgreSQL given by DATABASE_URL (.env) and Redis given by REDIS_URL (.env).
 # Start with: ./install.sh   (or: docker compose up -d --build)
-# The local Postgres container only starts when DATABASE_URL is empty (compose profile "local-db").
+# The local Postgres container only starts when DATABASE_URL is empty (profile "local-db").
+# The local Redis container only starts when REDIS_URL is empty (profile "local-redis").
 
 services:
   # Optional local control-plane DB. Enable with: docker compose --profile local-db up -d
@@ -23,10 +24,16 @@ services:
     networks:
       - railcore
 
+  # Optional local Redis. Use an external REDIS_URL in .env, or enable this with:
+  # docker compose --profile local-redis up -d
   redis:
     image: redis:7-alpine
+    profiles: ["local-redis"]
     restart: unless-stopped
-    command: ["redis-server", "--appendonly", "yes"]
+    # Run redis-server directly: some sandboxed Docker hosts (e.g. nested
+    # Docker-in-Docker) cannot run the image's shell entrypoint script.
+    entrypoint: ["redis-server"]
+    command: ["--appendonly", "yes"]
     volumes:
       - redisdata:/data
     healthcheck:
@@ -95,8 +102,6 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     depends_on:
-      redis:
-        condition: service_healthy
       traefik:
         condition: service_started
     networks:
@@ -111,8 +116,6 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     depends_on:
-      redis:
-        condition: service_healthy
       api:
         condition: service_started
     networks:

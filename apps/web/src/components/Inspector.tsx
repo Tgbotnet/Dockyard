@@ -131,7 +131,7 @@ export default function Inspector({
   if (!detail) {
     return (
       <div className="animate-slide-in-right fixed right-0 top-0 z-30 flex h-full w-full max-w-[640px] flex-col border-l border-ink-700 bg-ink-900 shadow-[-24px_0_60px_rgba(5,3,12,0.6)]">
-        <div className="flex items-center justify-between px-6 py-5">
+        <div className="flex items-center justify-between px-4 py-5 sm:px-6">
           <div className="flex items-center gap-3">
             <div className="skeleton h-10 w-10 rounded-[10px]" />
             <div className="skeleton h-5 w-36 rounded" />
@@ -152,7 +152,7 @@ export default function Inspector({
   return (
     <aside className="animate-slide-in-right fixed right-0 top-0 z-30 flex h-full w-full max-w-[640px] flex-col border-l border-ink-700 bg-ink-900 shadow-[-24px_0_60px_rgba(5,3,12,0.6)]">
       {/* Header */}
-      <div className="px-6 pt-5">
+      <div className="px-4 pt-4 sm:px-6 sm:pt-5">
         <div className="flex items-start justify-between gap-3">
           <div className="flex min-w-0 items-center gap-3">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] border border-ink-700 bg-ink-850 text-brand-300">
@@ -160,7 +160,7 @@ export default function Inspector({
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <h2 className="truncate font-display text-[22px] font-semibold leading-7 tracking-[-0.015em] text-ink-100">
+                <h2 className="truncate font-display text-[19px] font-semibold leading-7 tracking-[-0.015em] text-ink-100 sm:text-[22px]">
                   {detail.name}
                 </h2>
                 <StatusBadge status={status} small />
@@ -216,13 +216,13 @@ export default function Inspector({
       </div>
 
       {/* Tabs */}
-      <div className="mt-3 flex gap-7 border-b border-ink-700 px-6">
+      <div className="mt-3 flex gap-3 overflow-x-auto border-b border-ink-700 px-3 sm:gap-7 sm:px-6">
         {TABS.map((t) => (
           <button
             key={t.id}
             onClick={() => onTabChange(t.id)}
             data-active={tab === t.id}
-            className={`tab-underline relative flex items-center gap-1.5 pb-3 pt-2 text-[13px] transition-colors duration-150 ${
+            className={`tab-underline relative flex shrink-0 items-center gap-1.5 whitespace-nowrap pb-3 pt-2 text-[12px] transition-colors duration-150 sm:text-[13px] ${
               tab === t.id ? 'font-medium text-ink-100' : 'text-ink-400 hover:text-ink-200'
             }`}
           >
@@ -737,14 +737,14 @@ function MetricsTab({ serviceId, environmentId }: { serviceId: string; environme
   const txPts = samples.map((s) => ({ t: s.ts, v: s.netTxRate }));
 
   return (
-    <div className="space-y-3 p-4">
+    <div className="space-y-3 p-3 sm:p-4">
       <div className="flex items-center justify-between px-1 text-[11px] text-ink-500">
         <span className="flex items-center gap-1.5">
           <span className="h-1.5 w-1.5 rounded-full bg-ok-400 status-pulse" /> Live · refreshed every 2s
         </span>
         <span>{samples.length} samples</span>
       </div>
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid grid-cols-1 gap-3 min-[420px]:grid-cols-2">
         <Sparkline
           label="CPU"
           data={points}
@@ -964,7 +964,7 @@ function SettingsTab({
               <label className={LABEL}>Repository URL</label>
               <input value={form.repoUrl} onChange={(e) => set('repoUrl', e.target.value)} className={FIELD_MONO} />
             </div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
                 <label className={LABEL}>Branch</label>
                 <input value={form.branch} onChange={(e) => set('branch', e.target.value)} className={FIELD_MONO} />
@@ -979,7 +979,7 @@ function SettingsTab({
                 />
               </div>
             </div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
                 <label className={LABEL}>Build command (optional)</label>
                 <input
@@ -1007,7 +1007,7 @@ function SettingsTab({
       </Section>
 
       <Section title="Build & deploy">
-        <div className="grid grid-cols-3 gap-3">
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
           <div>
             <label className={LABEL}>Port</label>
             <input
@@ -1053,7 +1053,7 @@ function SettingsTab({
               className={FIELD_MONO}
             />
           </div>
-          <div className="flex flex-col justify-end gap-2 pb-1.5">
+          <div className="col-span-2 flex flex-col justify-end gap-2 pb-1.5 sm:col-span-1">
             <label className="flex items-center gap-2 text-[12px] text-ink-300">
               <input
                 type="checkbox"
@@ -1167,7 +1167,7 @@ function SettingsTab({
             ))}
           </div>
         )}
-        <div className="mt-2.5 flex items-center gap-2">
+        <div className="mt-2.5 flex flex-wrap items-center gap-2">
           <input
             value={volName}
             onChange={(e) => setVolName(e.target.value)}
@@ -1178,9 +1178,9 @@ function SettingsTab({
             value={volPath}
             onChange={(e) => setVolPath(e.target.value)}
             placeholder="/data"
-            className="h-8 flex-1 rounded-md border border-ink-700 bg-ink-800 px-2 font-mono text-[11px] placeholder-ink-600 transition-colors focus:border-brand-400"
+            className="h-8 min-w-[100px] flex-1 rounded-md border border-ink-700 bg-ink-800 px-2 font-mono text-[11px] placeholder-ink-600 transition-colors focus:border-brand-400"
           />
-          <button onClick={addVolume} className={BTN_SMALL}>
+          <button onClick={addVolume} className={`${BTN_SMALL} shrink-0`}>
             <Plus size={11} /> Add volume
           </button>
         </div>

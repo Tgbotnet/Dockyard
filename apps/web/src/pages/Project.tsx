@@ -456,7 +456,7 @@ export default function ProjectPage() {
   return (
     <div className="flex h-full flex-col overflow-hidden bg-ink-900">
       {/* Top bar (Railway project header) */}
-      <header className="z-30 flex h-[56px] shrink-0 items-center justify-between gap-3 border-b border-ink-700 bg-ink-950 px-3">
+      <header className="z-30 flex h-[56px] shrink-0 items-center justify-between gap-2 border-b border-ink-700 bg-ink-950 px-2 sm:gap-3 sm:px-3">
         <div className="flex min-w-0 flex-1 items-center gap-1">
           <button
             onClick={() => navigate('/')}
@@ -554,11 +554,11 @@ export default function ProjectPage() {
           </button>
           <button
             onClick={() => setModal({ open: true, mode: 'image' })}
-            className="flex h-8 items-center gap-1.5 rounded-lg border border-ink-600 bg-ink-800 px-3 text-[13px] font-medium text-ink-100 transition-colors duration-150 hover:border-ink-500 hover:bg-ink-750"
+            className="flex h-8 items-center gap-1.5 rounded-lg border border-ink-600 bg-ink-800 px-2.5 text-[13px] font-medium text-ink-100 transition-colors duration-150 hover:border-ink-500 hover:bg-ink-750 sm:px-3"
           >
             <Plus size={14} /> Create
           </button>
-          <span className="flex h-8 w-8 items-center justify-center rounded-full border border-ink-700 bg-ink-800 text-[11px] font-semibold text-ink-200">
+          <span className="hidden h-8 w-8 items-center justify-center rounded-full border border-ink-700 bg-ink-800 text-[11px] font-semibold text-ink-200 sm:flex">
             A
           </span>
         </div>
@@ -609,7 +609,7 @@ export default function ProjectPage() {
         </div>
 
         {/* Left floating canvas toolbar */}
-        <div className="animate-pop-in absolute left-4 top-4 z-10 flex flex-col gap-2" style={{ animationDelay: '80ms' }}>
+        <div className="animate-pop-in absolute left-3 top-3 z-10 flex flex-col gap-2 sm:left-4 sm:top-4" style={{ animationDelay: '80ms' }}>
           <button
             onClick={() => rfRef.current?.fitView({ padding: 0.35, duration: 400 })}
             title="Fit view"
@@ -638,7 +638,7 @@ export default function ProjectPage() {
 
         {/* Environment chip */}
         {data && (
-          <div className="glass animate-pop-in absolute bottom-4 left-4 z-10 flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[11px] text-ink-400">
+          <div className="glass animate-pop-in absolute bottom-4 left-4 z-10 hidden items-center gap-2 rounded-lg px-2.5 py-1.5 text-[11px] text-ink-400 sm:flex">
             <span className="h-1.5 w-1.5 rounded-full bg-ok-400 status-pulse" />
             <span className="font-medium text-ink-200">{data.environment.name}</span>
             <span className="text-ink-600">·</span>
@@ -649,7 +649,7 @@ export default function ProjectPage() {
         {/* Right activity panel */}
         {data && data.services.length > 0 && !selected && (
           <aside
-            className="glass animate-pop-in absolute right-4 top-4 z-10 w-[300px] overflow-hidden rounded-[14px]"
+            className="glass animate-pop-in absolute inset-x-3 bottom-3 z-10 overflow-hidden rounded-[14px] sm:inset-x-auto sm:bottom-auto sm:right-4 sm:top-4 sm:w-[300px]"
             style={{ animationDelay: '120ms' }}
           >
             <button
@@ -661,7 +661,7 @@ export default function ProjectPage() {
               {activityOpen ? <ChevronUp size={14} className="text-ink-400" /> : <ChevronDown size={14} className="text-ink-400" />}
             </button>
             {activityOpen && (
-              <div className="animate-fade-in max-h-[52vh] overflow-y-auto border-t border-white/10 px-4 py-1.5">
+              <div className="animate-fade-in max-h-[32vh] overflow-y-auto border-t border-white/10 px-4 py-1.5 sm:max-h-[52vh]">
                 {activity.length === 0 && (
                   <div className="py-5 text-center text-[12px] text-ink-500">No activity yet.</div>
                 )}
@@ -706,7 +706,7 @@ export default function ProjectPage() {
 
         {/* Empty state */}
         {data && data.services.length === 0 && (
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center overflow-y-auto p-4">
             <div className="node-card pointer-events-auto w-full max-w-[420px] overflow-hidden rounded-[14px] border border-ink-700 bg-ink-850/95 shadow-[0_24px_60px_rgba(5,3,12,0.55)]">
               <div className="relative border-b border-ink-700 px-5 py-4">
                 <div className="canvas-dots opacity-60" />
@@ -748,7 +748,7 @@ export default function ProjectPage() {
 
         {/* Subtle canvas hint */}
         {data && data.services.length > 0 && !selected && (
-          <div className="pointer-events-none absolute bottom-4 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap text-[11px] text-ink-500">
+          <div className="pointer-events-none absolute bottom-4 left-1/2 z-10 hidden -translate-x-1/2 whitespace-nowrap text-[11px] text-ink-500 lg:block">
             Drag a handle to another service to link them · Select a link and press Backspace to remove it
           </div>
         )}
