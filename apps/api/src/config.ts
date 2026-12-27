@@ -35,6 +35,14 @@ export const config = {
   sessionSecret: process.env.SESSION_SECRET || 'railclone-dev-session-secret',
   cloudflareTunnelToken: (process.env.CLOUDFLARE_TUNNEL_TOKEN || '').trim(),
   cloudflareTunnelImage: process.env.CLOUDFLARE_TUNNEL_IMAGE || 'cloudflare/cloudflared:latest',
+  cloudflareApiToken: (process.env.CLOUDFLARE_API_TOKEN || '').trim(),
+  cloudflareAccountId: (process.env.CLOUDFLARE_ACCOUNT_ID || '').trim(),
+  cloudflareTunnelId: (process.env.CLOUDFLARE_TUNNEL_ID || '').trim(),
+  cloudflareZoneId: (process.env.CLOUDFLARE_ZONE_ID || '').trim(),
+  cloudflareTunnelOrigin: (
+    process.env.CLOUDFLARE_TUNNEL_ORIGIN ||
+    `http://localhost:${process.env.PUBLIC_PROXY_PORT || '8080'}`
+  ).trim(),
   publicProxyPort: process.env.PUBLIC_PROXY_PORT || '8080',
   // A bare hostname is required: "<service>.<PUBLIC_BASE_DOMAIN>". Tolerate a
   // pasted URL ("https://example.com/") by stripping scheme, path and slashes.

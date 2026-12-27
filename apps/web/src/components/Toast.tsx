@@ -1,109 +1,105 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Info, X } from 'lucide-react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState, ReactNode } from 'react';
+import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
 
-export type ToastKind = 'success' | 'error' | 'info';
+export type ToastKind = 'ok' | 'err' | 'info';
 
-export interface ToastItem {
+interface ToastItem {
   id: number;
   kind: ToastKind;
   text: string;
-  /** ms until auto-dismiss; 0 keeps it until dismissed. */
-  ttl: number;
 }
 
-interface ToastCtx {
-  push: (text: string, kind?: ToastKind, ttl?: number) => void;
-  success: (text: string) => void;
-  error: (text: string) => void;
-  dismiss: (id: number) => void;
+interface ToastContextValue {
+  push: (text: string, kind?: ToastKind) => void;
+  ok: (text: string) => void;
+  err: (text: string) => void;
+  info: (text: string) => void;
 }
 
-const Ctx = createContext<ToastCtx | null>(null);
+const ToastContext = createContext<ToastContextValue | null>(null);
 
-export function useToast(): ToastCtx {
-  const ctx = useContext(Ctx);
-  if (!ctx) throw new Error('useToast must be used inside <ToastProvider>');
-  return ctx;
-}
-
-const STYLES: Record<ToastKind, { icon: React.ReactNode; ring: string; text: string }> = {
-  success: { icon: <CheckCircle2 size={15} />, ring: 'border-ok-400/35', text: 'text-ok-300' },
-  error: { icon: <AlertTriangle size={15} />, ring: 'border-err-400/40', text: 'text-err-300' },
-  info: { icon: <Info size={15} />, ring: 'border-ink-600', text: 'text-brand-300' },
-};
-
-export function ToastProvider({ children }: { children: React.ReactNode }) {
-  const [toasts, setToasts] = useState<ToastItem[]>([]);
-  const seq = useRef(0);
-  const timers = useRef(new Map<number, ReturnType<typeof setTimeout>>());
+export function ToastProvider({ children }: { children: ReactNode }) {
+  const [items, setItems] = useState<ToastItem[]>([]);
+  const nextId = useRef(1);
+  const timers = useRef<Map<number, number>>(new Map());
 
   const dismiss = useCallback((id: number) => {
     const t = timers.current.get(id);
     if (t) {
-      clearTimeout(t);
+      window.clearTimeout(t);
       timers.current.delete(id);
     }
-    setToasts((list) => list.filter((x) => x.id !== id));
+    setItems((prev) => prev.filter((x) => x.id !== id));
   }, []);
 
   const push = useCallback(
-    (text: string, kind: ToastKind = 'info', ttl = 4000) => {
-      const id = ++seq.current;
-      setToasts((list) => [...list.slice(-3), { id, kind, text, ttl }]);
-      if (ttl > 0) {
-        timers.current.set(
-          id,
-          setTimeout(() => dismiss(id), ttl)
-        );
-      }
+    (text: string, kind: ToastKind = 'info') => {
+      const id = nextId.current++;
+      setItems((prev) => [...prev.slice(-3), { id, kind, text }]);
+      const t = window.setTimeout(() => dismiss(id), kind === 'err' ? 5200 : 3200);
+      timers.current.set(id, t);
     },
     [dismiss]
   );
 
   useEffect(() => {
+    const map = timers.current;
     return () => {
-      for (const t of timers.current.values()) clearTimeout(t);
-      timers.current.clear();
+      for (const t of map.values()) window.clearTimeout(t);
+      map.clear();
     };
   }, []);
 
-  const value = useMemo<ToastCtx>(
-    () => ({
-      push,
-      dismiss,
-      success: (text: string) => push(text, 'success'),
-      error: (text: string) => push(text, 'error', 6000),
-    }),
-    [push, dismiss]
-  );
+  const ok = useCallback((text: string) => push(text, 'ok'), [push]);
+  const err = useCallback((text: string) => push(text, 'err'), [push]);
+  const info = useCallback((text: string) => push(text, 'info'), [push]);
 
   return (
-    <Ctx.Provider value={value}>
+    <ToastContext.Provider value={{ push, ok, err, info }}>
       {children}
       <div
+        className="pointer-events-none fixed bottom-24 right-4 z-[80] flex max-w-[380px] flex-col gap-2 md:bottom-5 md:right-5"
         aria-live="polite"
-        className="pointer-events-none fixed bottom-4 left-1/2 z-[60] flex w-full max-w-[440px] -translate-x-1/2 flex-col items-center gap-2 px-3 sm:bottom-6"
       >
-        {toasts.map((t) => {
-          const s = STYLES[t.kind];
-          return (
-            <div
-              key={t.id}
-              className={`animate-toast-in pointer-events-auto flex w-full items-start gap-2.5 rounded-xl border ${s.ring} bg-ink-800/95 px-3.5 py-2.5 text-[12.5px] leading-[1.45] text-ink-100 shadow-[0_16px_44px_rgba(5,3,12,0.6)] backdrop-blur-md`}
-            >
-              <span className={`mt-[1px] shrink-0 ${s.text}`}>{s.icon}</span>
-              <span className="min-w-0 flex-1 break-words">{t.text}</span>
-              <button
-                onClick={() => dismiss(t.id)}
-                aria-label="Dismiss notification"
-                className="-mr-1 shrink-0 rounded-md p-0.5 text-ink-500 transition-colors duration-150 hover:bg-ink-750 hover:text-ink-100"
-              >
-                <X size={13} />
-              </button>
-            </div>
-          );
-        })}
+        {items.map((item) => (
+          <ToastCard key={item.id} item={item} onDismiss={() => dismiss(item.id)} />
+        ))}
       </div>
-    </Ctx.Provider>
+    </ToastContext.Provider>
   );
+}
+
+function ToastCard({ item, onDismiss }: { item: ToastItem; onDismiss: () => void }) {
+  const styles =
+    item.kind === 'ok'
+      ? 'border-ok-900 bg-[#0e1f18]/95 text-ok-300'
+      : item.kind === 'err'
+        ? 'border-err-400/35 bg-[#241114]/95 text-err-300'
+        : 'border-ink-700 bg-ink-850/95 text-ink-100';
+  const Icon =
+    item.kind === 'ok' ? CheckCircle2 : item.kind === 'err' ? AlertCircle : Info;
+  return (
+    <div
+      role={item.kind === 'err' ? 'alert' : 'status'}
+      className={`pointer-events-auto animate-toast-in flex items-start gap-2.5 rounded-[12px] border px-3.5 py-2.5 text-[12.5px] leading-snug shadow-[0_14px_34px_rgba(0,0,0,0.55)] backdrop-blur-xl ${styles}`}
+    >
+      <Icon className="mt-0.5 h-4 w-4 shrink-0" />
+      <span className="flex-1 break-words">{item.text}</span>
+      <button
+        onClick={onDismiss}
+        aria-label="Dismiss notification"
+        className="rounded p-0.5 opacity-60 transition hover:opacity-100"
+      >
+        <X className="h-3.5 w-3.5" />
+      </button>
+    </div>
+  );
+}
+
+export function useToast(): ToastContextValue {
+  const ctx = useContext(ToastContext);
+  if (!ctx) {
+    return { push: () => {}, ok: () => {}, err: () => {}, info: () => {} };
+  }
+  return ctx;
 }

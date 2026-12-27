@@ -1,102 +1,131 @@
-import { FormEvent, useEffect, useRef, useState } from 'react';
-import { Box, CheckCircle2, GitBranch, Loader2, X, Zap } from 'lucide-react';
+import { FormEvent, useEffect, useState } from 'react';
+import {
+  Box,
+  ChevronDown,
+  Database,
+  Eye,
+  EyeOff,
+  GitBranch,
+  Globe,
+  HardDrive,
+  KeyRound,
+  Loader2,
+  Sparkles,
+  X,
+} from 'lucide-react';
 import { api } from '../api';
-
-interface Props {
-  open: boolean;
-  initialMode: 'image' | 'repo';
-  projectId: string;
-  environmentId: string;
-  nextPos: { x: number; y: number };
-  onClose: () => void;
-  onCreated: (service: any) => void;
-}
+import { Service, TemplateInfo } from '../types';
 
 interface DetectResult {
-  branch?: string | null;
+  kind: 'repo' | 'image';
   runtime: string;
   label: string;
   dockerfile: string | null;
   buildCommand: string | null;
   startCommand: string | null;
   port: number | null;
+  healthcheckPath: string;
+  branch: string | null;
   evidence: string[];
   notes: string[];
 }
 
-
-/** Derive a service name from a repo URL or image reference. */
-function suggestName(source: string): string {
-  if (!source.trim()) return '';
-  // Strip a trailing /, any @digest, and the :tag — keep the image or repo name.
-  const trimmed = source.trim().replace(/\/+$/, '').split('@')[0];
-  const withoutTag = trimmed.replace(/:[^/]*$/, '');
-  const last = withoutTag.split('/').filter(Boolean).pop() || '';
-  const base = last.replace(/\.git$/i, '').replace(/[^A-Za-z0-9-]+/g, '-');
-  return base.toLowerCase().replace(/^-+|-+$/g, '').slice(0, 32);
+function suggestName(sourceType: 'repo' | 'image', value: string): string {
+  const s = value.trim();
+  if (!s) return '';
+  let tail = '';
+  if (sourceType === 'repo') {
+    tail = s.split(/[/:]/).pop() || '';
+    tail = tail.replace(/\.git$/i, '');
+  } else {
+    const noDigest = s.split('@')[0];
+    const last = noDigest.split('/').pop() || '';
+    tail = last.split(':')[0] || '';
+  }
+  return tail
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 32);
 }
-
-const FIELD =
-  'h-10 w-full rounded-md border border-ink-700 bg-ink-800 px-3 text-[13px] text-ink-100 placeholder-ink-500 transition-colors focus:border-brand-400';
-const FIELD_MONO = `${FIELD} font-mono text-[12px]`;
-const LABEL = 'mb-1.5 block text-[12px] font-medium text-ink-300';
 
 export default function NewServiceModal({
   open,
-  initialMode,
+  onClose,
   projectId,
   environmentId,
-  nextPos,
-  onClose,
+  initialSource = 'repo',
+  initialPos = { x: 80, y: 80 },
+  templates = [],
   onCreated,
-}: Props) {
-  const [mode, setMode] = useState<'image' | 'repo'>(initialMode);
+}: {
+  open: boolean;
+  onClose: () => void;
+  projectId: string;
+  environmentId: string;
+  initialSource?: 'repo' | 'image' | 'template';
+  initialPos?: { x: number; y: number };
+  templates?: TemplateInfo[];
+  onCreated: (service: Service, deploymentId?: string) => void;
+}) {
+  const [sourceType, setSourceType] = useState<'repo' | 'image' | 'template'>(initialSource);
   const [name, setName] = useState('');
-  const [image, setImage] = useState('');
+  const [nameTouched, setNameTouched] = useState(false);
   const [repoUrl, setRepoUrl] = useState('');
   const [branch, setBranch] = useState('main');
   const [dockerfilePath, setDockerfilePath] = useState('');
+  const [image, setImage] = useState('');
   const [buildCommand, setBuildCommand] = useState('');
   const [startCommand, setStartCommand] = useState('');
   const [port, setPort] = useState('');
   const [healthcheckPath, setHealthcheckPath] = useState('/');
-  const [envRaw, setEnvRaw] = useState('');
+  const [publicNetworking, setPublicNetworking] = useState(true);
   const [autoDeploy, setAutoDeploy] = useState(true);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-
+  const [credsOpen, setCredsOpen] = useState(false);
+  const [showSecret, setShowSecret] = useState(false);
+  const [gitUsername, setGitUsername] = useState('');
+  const [gitToken, setGitToken] = useState('');
+  const [registryServer, setRegistryServer] = useState('');
+  const [registryUsername, setRegistryUsername] = useState('');
+  const [registryPassword, setRegistryPassword] = useState('');
+  const [envRaw, setEnvRaw] = useState('');
   const [detecting, setDetecting] = useState(false);
   const [detected, setDetected] = useState<DetectResult | null>(null);
-  const [detectError, setDetectError] = useState('');
-  const [nameTouched, setNameTouched] = useState(false);
-  const detectSeq = useRef(0);
-
-  // Auto-name the service from the repo (or image) until the user types their own name.
-  const suggested = mode === 'image' ? suggestName(image) : suggestName(repoUrl);
-  useEffect(() => {
-    if (!nameTouched && suggested) setName(suggested);
-  }, [suggested, nameTouched]);
+  const [detectErr, setDetectErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [tplBusy, setTplBusy] = useState<string | null>(null);
+  const [err, setErr] = useState('');
+  // Remember a created service ID if env save or deploy fails so retry won't duplicate it.
+  const [createdService, setCreatedService] = useState<Service | null>(null);
 
   useEffect(() => {
-    if (open) {
-      setMode(initialMode);
-      setName('');
-      setImage('');
-      setRepoUrl('');
-      setBranch('main');
-      setDockerfilePath('');
-      setBuildCommand('');
-      setStartCommand('');
-      setPort('');
-      setHealthcheckPath('/');
-      setEnvRaw('');
-      setAutoDeploy(true);
-      setError('');
-      setDetected(null);
-      setDetectError('');
-      setNameTouched(false);
-    }
-  }, [open, initialMode]);
+    if (!open) return;
+    setSourceType(initialSource);
+    setName('');
+    setNameTouched(false);
+    setRepoUrl('');
+    setBranch('main');
+    setDockerfilePath('');
+    setImage('');
+    setBuildCommand('');
+    setStartCommand('');
+    setPort('');
+    setHealthcheckPath('/');
+    setPublicNetworking(true);
+    setAutoDeploy(true);
+    setCredsOpen(false);
+    setShowSecret(false);
+    setGitUsername('');
+    setGitToken('');
+    setRegistryServer('');
+    setRegistryUsername('');
+    setRegistryPassword('');
+    setEnvRaw('');
+    setDetected(null);
+    setDetectErr('');
+    setErr('');
+    setCreatedService(null);
+  }, [open, initialSource]);
 
   useEffect(() => {
     if (!open) return;
@@ -107,74 +136,130 @@ export default function NewServiceModal({
     return () => window.removeEventListener('keydown', onKey);
   }, [open, onClose]);
 
-  /** Ask the server to inspect the repo or image and fill in what it finds. */
-  async function runDetect() {
-    const seq = ++detectSeq.current;
-    setDetecting(true);
-    setDetectError('');
-    setDetected(null);
-    try {
-      const body =
-        mode === 'image'
-          ? { sourceType: 'image', image: image.trim() }
-          : { sourceType: 'repo', repoUrl: repoUrl.trim(), branch: branch.trim() || 'main' };
-      const r = await api<DetectResult>('/detect', { method: 'POST', body });
-      if (seq !== detectSeq.current) return;
-      setDetected(r);
-      if ((r as any).branch && (r as any).branch !== (branch.trim() || 'main')) {
-        setBranch((r as any).branch);
-      }
-      if (r.dockerfile) setDockerfilePath(r.dockerfile);
-      if (r.buildCommand && !buildCommand) setBuildCommand(r.buildCommand);
-      if (r.startCommand && !startCommand) setStartCommand(r.startCommand);
-      if (r.port && !port) setPort(String(r.port));
-    } catch (err: any) {
-      if (seq !== detectSeq.current) return;
-      setDetectError(err.message || 'Detection failed');
-    } finally {
-      if (seq === detectSeq.current) setDetecting(false);
-    }
-  }
+  useEffect(() => {
+    if (nameTouched || sourceType === 'template') return;
+    const src = sourceType === 'repo' ? repoUrl : image;
+    setName(suggestName(sourceType, src));
+  }, [repoUrl, image, sourceType, nameTouched]);
 
   if (!open) return null;
 
-  const canDetect = mode === 'image' ? Boolean(image.trim()) : Boolean(repoUrl.trim());
+  async function detect() {
+    if (sourceType === 'template') return;
+    setDetectErr('');
+    setDetecting(true);
+    try {
+      const r = await api<DetectResult>('/detect', {
+        method: 'POST',
+        body:
+          sourceType === 'repo'
+            ? {
+                sourceType: 'repo',
+                repoUrl: repoUrl.trim(),
+                branch: branch.trim() || undefined,
+                gitUsername: gitUsername.trim() || undefined,
+                gitToken: gitToken.trim() || undefined,
+              }
+            : { sourceType: 'image', image: image.trim() },
+      });
+      setDetected(r);
+      if (r.branch) setBranch(r.branch);
+      if (r.dockerfile && !dockerfilePath.trim()) setDockerfilePath(r.dockerfile);
+      if (r.buildCommand && !buildCommand.trim()) setBuildCommand(r.buildCommand);
+      if (r.startCommand && !startCommand.trim()) setStartCommand(r.startCommand);
+      if (r.port && !port.trim()) setPort(String(r.port));
+    } catch (e: any) {
+      setDetectErr(e.message || 'Detection failed');
+    } finally {
+      setDetecting(false);
+    }
+  }
 
+  async function deployTemplate(tpl: TemplateInfo) {
+    setTplBusy(tpl.id);
+    setErr('');
+    try {
+      const res = await api<{ service: Service; deployment: { id: string } }>(
+        `/projects/${projectId}/templates`,
+        {
+          method: 'POST',
+          body: { type: tpl.id, environmentId, posX: initialPos.x, posY: initialPos.y },
+        }
+      );
+      onCreated(res.service, res.deployment?.id);
+      onClose();
+    } catch (e: any) {
+      setErr(e.message || 'Failed to deploy template');
+    } finally {
+      setTplBusy(null);
+    }
+  }
 
   async function submit(e: FormEvent) {
     e.preventDefault();
-    setBusy(true);
-    setError('');
-    try {
-      const body: any = {
-        name: name.trim() || undefined,
-        sourceType: mode,
-        port: port ? Number(port) : undefined,
-        healthcheckPath: healthcheckPath.trim() || '/',
-        autoDeploy,
-        posX: nextPos.x,
-        posY: nextPos.y,
-      };
-      if (mode === 'image') body.image = image.trim();
-      else {
-        body.repoUrl = repoUrl.trim();
-        body.branch = branch.trim() || 'main';
-        body.dockerfilePath = dockerfilePath.trim() || undefined;
-        body.buildCommand = buildCommand.trim() || undefined;
-        body.startCommand = startCommand.trim() || undefined;
+    if (sourceType === 'template') return;
+    setErr('');
+    if (sourceType === 'repo' && !repoUrl.trim()) {
+      setErr('Enter a Git repository URL');
+      return;
+    }
+    if (sourceType === 'image' && !image.trim()) {
+      setErr('Enter a Docker image reference');
+      return;
+    }
+    if (port.trim()) {
+      const p = Number(port);
+      if (!Number.isInteger(p) || p < 1 || p > 65535) {
+        setErr('Port must be a number between 1 and 65535');
+        return;
       }
-      const service = await api(`/projects/${projectId}/services`, { method: 'POST', body });
+    }
+
+    setBusy(true);
+    try {
+      const svc =
+        createdService ||
+        (await api<Service>(`/projects/${projectId}/services`, {
+          method: 'POST',
+          body: {
+            sourceType,
+            name: name.trim() || undefined,
+            repoUrl: sourceType === 'repo' ? repoUrl.trim() : undefined,
+            branch: sourceType === 'repo' ? branch.trim() || 'main' : undefined,
+            dockerfilePath: sourceType === 'repo' ? dockerfilePath.trim() || undefined : undefined,
+            image: sourceType === 'image' ? image.trim() : undefined,
+            buildCommand: buildCommand.trim() || undefined,
+            startCommand: startCommand.trim() || undefined,
+            port: port.trim() ? Number(port) : undefined,
+            healthcheckPath: healthcheckPath.trim() || '/',
+            publicNetworking,
+            autoDeploy,
+            gitUsername: sourceType === 'repo' ? gitUsername.trim() || undefined : undefined,
+            gitToken: sourceType === 'repo' ? gitToken.trim() || undefined : undefined,
+            registryServer: sourceType === 'image' ? registryServer.trim() || undefined : undefined,
+            registryUsername: sourceType === 'image' ? registryUsername.trim() || undefined : undefined,
+            registryPassword: sourceType === 'image' ? registryPassword || undefined : undefined,
+            posX: initialPos.x,
+            posY: initialPos.y,
+          },
+        }));
+      if (!createdService) setCreatedService(svc);
+
       if (envRaw.trim()) {
-        await api(`/services/${service.id}/variables`, {
+        await api(`/services/${svc.id}/variables`, {
           method: 'PUT',
           body: { environmentId, raw: envRaw },
         });
       }
-      await api(`/services/${service.id}/deploy`, { method: 'POST', body: { environmentId } });
-      onCreated(service);
+
+      const dep = await api<{ id: string }>(`/services/${svc.id}/deploy`, {
+        method: 'POST',
+        body: { environmentId },
+      });
+      onCreated(svc, dep.id);
       onClose();
-    } catch (err: any) {
-      setError(err.message);
+    } catch (e: any) {
+      setErr(e.message || 'Failed to create or deploy service');
     } finally {
       setBusy(false);
     }
@@ -182,314 +267,477 @@ export default function NewServiceModal({
 
   return (
     <div
-      className="animate-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 backdrop-blur-[3px] sm:p-4"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+      className="animate-fade-in fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-2 backdrop-blur-sm sm:p-4"
+      onClick={onClose}
     >
-      <form
-        onSubmit={submit}
-        className="animate-pop-in max-h-[92dvh] w-full max-w-[560px] overflow-y-auto rounded-[14px] border border-ink-700 bg-ink-850 shadow-[0_24px_80px_rgba(5,3,12,0.65)]"
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="New service"
+        onClick={(e) => e.stopPropagation()}
+        className="animate-pop-in flex max-h-[92dvh] w-full max-w-[600px] flex-col overflow-hidden rounded-[16px] border border-ink-700 bg-ink-850 shadow-[0_28px_80px_rgba(0,0,0,0.72)]"
       >
-        <div className="flex items-center justify-between border-b border-ink-800 px-4 py-4 sm:px-5">
+        <div className="flex items-center justify-between border-b border-ink-700 px-5 py-3.5">
           <div>
-            <h2 className="text-[15px] font-semibold text-ink-100">Create a new service</h2>
-            <p className="mt-0.5 text-[11px] text-ink-500">Pick a source, then deploy it into this project.</p>
+            <h2 className="font-display text-[16px] font-semibold text-ink-100">Add a service</h2>
+            <p className="text-[11.5px] text-ink-500">
+              Deploy from Git, a Docker image, or a one-click template
+            </p>
           </div>
           <button
-            type="button"
             onClick={onClose}
             aria-label="Close"
-            className="rounded-md p-1 text-ink-400 transition-colors hover:bg-ink-800 hover:text-ink-100"
+            className="flex h-8 w-8 items-center justify-center rounded-[8px] text-ink-400 hover:bg-ink-800 hover:text-ink-100"
           >
-            <X size={16} />
+            <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="space-y-4 p-4 sm:p-5">
-          {/* Source picker */}
-          <div>
-            <div className={LABEL}>Source</div>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              <button
-                type="button"
-                onClick={() => setMode('repo')}
-                className={`flex items-center gap-2.5 rounded-lg border px-3 py-3 text-left transition-colors ${
-                  mode === 'repo'
-                    ? 'border-brand-400 bg-ink-800 text-ink-100'
-                    : 'border-ink-700 bg-ink-900 text-ink-300 hover:border-ink-600'
-                }`}
-              >
-                <GitBranch size={16} className={mode === 'repo' ? 'text-brand-300' : 'text-ink-400'} />
-                <span className="min-w-0">
-                  <span className="block text-[13px] font-medium">Public Git repository</span>
-                  <span className="block truncate text-[11px] text-ink-500">Build from a repo URL</span>
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setMode('image')}
-                className={`flex items-center gap-2.5 rounded-lg border px-3 py-3 text-left transition-colors ${
-                  mode === 'image'
-                    ? 'border-brand-400 bg-ink-800 text-ink-100'
-                    : 'border-ink-700 bg-ink-900 text-ink-300 hover:border-ink-600'
-                }`}
-              >
-                <Box size={16} className={mode === 'image' ? 'text-brand-300' : 'text-ink-400'} />
-                <span className="min-w-0">
-                  <span className="block text-[13px] font-medium">Existing image</span>
-                  <span className="block truncate text-[11px] text-ink-500">Deploy by image name</span>
-                </span>
-              </button>
-            </div>
+        {/* Source tabs */}
+        <div className="border-b border-ink-700 bg-ink-900/60 px-5 py-2.5">
+          <div className="grid grid-cols-3 gap-1.5 rounded-[10px] border border-ink-700 bg-ink-950 p-1 text-[12px]">
+            {[
+              { id: 'repo' as const, label: 'Git Repo', icon: GitBranch },
+              { id: 'image' as const, label: 'Docker Image', icon: Box },
+              { id: 'template' as const, label: 'Templates', icon: Sparkles },
+            ].map((tab) => {
+              const Icon = tab.icon;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    setSourceType(tab.id);
+                    setDetected(null);
+                    setDetectErr('');
+                    setErr('');
+                  }}
+                  className={`flex h-8 items-center justify-center gap-1.5 rounded-[7px] font-medium transition ${
+                    sourceType === tab.id
+                      ? 'bg-ink-100 text-ink-950 font-semibold shadow'
+                      : 'text-ink-400 hover:text-ink-100'
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" /> {tab.label}
+                </button>
+              );
+            })}
           </div>
+        </div>
 
-          <div>
-            <label className={LABEL} htmlFor="svc-name">
-              Name <span className="font-normal text-ink-500">(optional — defaults to the repo name)</span>
-            </label>
-            <input
-              id="svc-name"
-              value={name}
-              onChange={(e) => {
-                setNameTouched(true);
-                setName(e.target.value);
-              }}
-              placeholder={mode === 'image' ? 'e.g. whoami' : 'e.g. api'}
-              className={FIELD}
-            />
-          </div>
-
-          {mode === 'image' ? (
-            <div>
-              <label className={LABEL} htmlFor="svc-image">
-                Image URL
-              </label>
-              <input
-                id="svc-image"
-                required
-                value={image}
-                onChange={(e) => setImage(e.target.value)}
-                placeholder="docker.io/library/nginx:latest"
-                className={`${FIELD_MONO} placeholder-ink-500`}
-              />
-              <p className="mt-1.5 text-[11px] leading-4 text-ink-500">
-                Any public registry image. Dockyard pulls it and reads the exposed port.
-              </p>
+        <div className="flex-1 overflow-y-auto p-5">
+          {sourceType === 'template' ? (
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              {templates.map((t) => (
+                <button
+                  key={t.id}
+                  disabled={tplBusy !== null}
+                  onClick={() => void deployTemplate(t)}
+                  className="group flex flex-col rounded-[12px] border border-ink-700 bg-ink-900/70 p-3.5 text-left transition hover:border-brand-400/50 hover:bg-ink-800 disabled:opacity-50"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="flex h-8 w-8 items-center justify-center rounded-[8px] border border-ink-700 bg-ink-850 text-brand-300">
+                        {t.category === 'database' ? (
+                          <Database className="h-4 w-4" />
+                        ) : t.publicNetworking ? (
+                          <Globe className="h-4 w-4" />
+                        ) : (
+                          <HardDrive className="h-4 w-4" />
+                        )}
+                      </span>
+                      <div>
+                        <div className="text-[13px] font-semibold text-ink-100">{t.label}</div>
+                        <div className="font-mono text-[10px] text-ink-500">:{t.port}</div>
+                      </div>
+                    </div>
+                    {tplBusy === t.id && (
+                      <Loader2 className="h-4 w-4 animate-spin text-brand-300" />
+                    )}
+                  </div>
+                  <p className="mt-2 line-clamp-2 text-[11.5px] leading-relaxed text-ink-400">
+                    {t.description}
+                  </p>
+                </button>
+              ))}
             </div>
           ) : (
-            <>
-              <div>
-                <label className={LABEL} htmlFor="svc-repo">
-                  Repository URL
-                </label>
-                <input
-                  id="svc-repo"
-                  required
-                  value={repoUrl}
-                  onChange={(e) => setRepoUrl(e.target.value)}
-                  placeholder="https://github.com/org/repo.git"
-                  className={`${FIELD_MONO} placeholder-ink-500`}
-                />
+            <form id="new-svc-form" onSubmit={submit} className="space-y-4">
+              {sourceType === 'repo' ? (
+                <>
+                  <div>
+                    <label className="mb-1.5 block text-[12px] font-medium text-ink-400">
+                      Repository URL
+                    </label>
+                    <input
+                      autoFocus
+                      value={repoUrl}
+                      onChange={(e) => setRepoUrl(e.target.value)}
+                      placeholder="https://github.com/org/repo"
+                      className="h-10 w-full rounded-[10px] border border-ink-700 bg-ink-900 px-3 text-[13px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+                    />
+                  </div>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1.5 block text-[12px] font-medium text-ink-400">Branch</label>
+                      <input
+                        value={branch}
+                        onChange={(e) => setBranch(e.target.value)}
+                        placeholder="main"
+                        className="h-10 w-full rounded-[10px] border border-ink-700 bg-ink-900 px-3 text-[13px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1.5 block text-[12px] font-medium text-ink-400">
+                        Dockerfile path (optional)
+                      </label>
+                      <input
+                        value={dockerfilePath}
+                        onChange={(e) => setDockerfilePath(e.target.value)}
+                        placeholder="Dockerfile"
+                        className="h-10 w-full rounded-[10px] border border-ink-700 bg-ink-900 px-3 text-[13px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+                      />
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <div>
+                  <label className="mb-1.5 block text-[12px] font-medium text-ink-400">
+                    Image reference
+                  </label>
+                  <input
+                    autoFocus
+                    value={image}
+                    onChange={(e) => setImage(e.target.value)}
+                    placeholder="ghcr.io/org/app:latest or traefik/whoami"
+                    className="h-10 w-full rounded-[10px] border border-ink-700 bg-ink-900 px-3 font-mono text-[12.5px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+                  />
+                </div>
+              )}
+
+              {/* Credentials (optional, encrypted at rest) */}
+              <div className="rounded-[12px] border border-ink-700 bg-ink-900/60">
+                <button
+                  type="button"
+                  onClick={() => setCredsOpen((v) => !v)}
+                  className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left"
+                >
+                  <div className="flex items-center gap-2">
+                    <KeyRound className="h-3.5 w-3.5 text-ink-300" />
+                    <div>
+                      <div className="text-[12px] font-medium text-ink-200">
+                        {sourceType === 'repo'
+                          ? 'Git credentials (optional)'
+                          : 'Docker registry credentials (optional)'}
+                      </div>
+                      <div className="text-[11px] text-ink-500">
+                        {sourceType === 'repo'
+                          ? 'For private GitHub, GitLab, Bitbucket, or custom HTTPS repos'
+                          : 'For private GHCR, Docker Hub, or custom registry images'}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {(sourceType === 'repo' ? Boolean(gitToken) : Boolean(registryPassword)) && (
+                      <span className="rounded-full border border-ok-900 bg-ok-950 px-2 py-0.5 text-[10px] font-medium text-ok-300">
+                        Set
+                      </span>
+                    )}
+                    <ChevronDown
+                      className={`h-4 w-4 text-ink-500 transition ${credsOpen ? 'rotate-180' : ''}`}
+                    />
+                  </div>
+                </button>
+                {credsOpen && (
+                  <div className="space-y-3 border-t border-ink-700/70 p-3.5">
+                    {sourceType === 'repo' ? (
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <div>
+                          <label className="mb-1 block text-[11.5px] text-ink-400">
+                            Username (optional)
+                          </label>
+                          <input
+                            value={gitUsername}
+                            onChange={(e) => setGitUsername(e.target.value)}
+                            placeholder="x-access-token / oauth2"
+                            autoComplete="off"
+                            className="h-9 w-full rounded-[9px] border border-ink-700 bg-ink-950 px-2.5 text-[12px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+                          />
+                        </div>
+                        <div>
+                          <label className="mb-1 block text-[11.5px] text-ink-400">
+                            Personal access token
+                          </label>
+                          <div className="relative">
+                            <input
+                              type={showSecret ? 'text' : 'password'}
+                              value={gitToken}
+                              onChange={(e) => setGitToken(e.target.value)}
+                              placeholder="ghp_... / glpat-..."
+                              autoComplete="new-password"
+                              className="h-9 w-full rounded-[9px] border border-ink-700 bg-ink-950 pl-2.5 pr-9 font-mono text-[12px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowSecret((v) => !v)}
+                              aria-label={showSecret ? 'Hide token' : 'Show token'}
+                              className="absolute right-2 top-1/2 -translate-y-1/2 text-ink-500 hover:text-ink-200"
+                            >
+                              {showSecret ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="space-y-3">
+                        <div>
+                          <label className="mb-1 block text-[11.5px] text-ink-400">
+                            Registry server (optional)
+                          </label>
+                          <input
+                            value={registryServer}
+                            onChange={(e) => setRegistryServer(e.target.value)}
+                            placeholder="Auto from image (e.g. ghcr.io)"
+                            autoComplete="off"
+                            className="h-9 w-full rounded-[9px] border border-ink-700 bg-ink-950 px-2.5 font-mono text-[12px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+                          />
+                        </div>
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                          <div>
+                            <label className="mb-1 block text-[11.5px] text-ink-400">Username</label>
+                            <input
+                              value={registryUsername}
+                              onChange={(e) => setRegistryUsername(e.target.value)}
+                              placeholder="docker / github username"
+                              autoComplete="off"
+                              className="h-9 w-full rounded-[9px] border border-ink-700 bg-ink-950 px-2.5 text-[12px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+                            />
+                          </div>
+                          <div>
+                            <label className="mb-1 block text-[11.5px] text-ink-400">
+                              Password / Access token
+                            </label>
+                            <div className="relative">
+                              <input
+                                type={showSecret ? 'text' : 'password'}
+                                value={registryPassword}
+                                onChange={(e) => setRegistryPassword(e.target.value)}
+                                placeholder="ghp_... / dckr_pat_..."
+                                autoComplete="new-password"
+                                className="h-9 w-full rounded-[9px] border border-ink-700 bg-ink-950 pl-2.5 pr-9 font-mono text-[12px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => setShowSecret((v) => !v)}
+                                aria-label={showSecret ? 'Hide password' : 'Show password'}
+                                className="absolute right-2 top-1/2 -translate-y-1/2 text-ink-500 hover:text-ink-200"
+                              >
+                                {showSecret ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                    <p className="text-[10.5px] text-ink-500">
+                      Encrypted with AES-256-GCM at rest and automatically redacted from build logs.
+                    </p>
+                  </div>
+                )}
               </div>
+
+              {/* Auto-detect panel */}
+              <div className="rounded-[12px] border border-ink-700 bg-ink-900/60 p-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-[12px] font-medium text-ink-200">
+                      Language / runtime detection
+                    </div>
+                    <div className="text-[11px] text-ink-500">
+                      Inspect source to pre-fill port, Dockerfile, and commands
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={
+                      detecting || (sourceType === 'repo' ? !repoUrl.trim() : !image.trim())
+                    }
+                    onClick={() => void detect()}
+                    className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[8px] border border-ink-700 bg-ink-800 px-3 text-[12px] font-medium text-ink-100 transition hover:bg-ink-750 disabled:opacity-40"
+                  >
+                    {detecting ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-3.5 w-3.5 text-brand-300" />
+                    )}
+                    {detected ? 'Re-detect' : 'Detect'}
+                  </button>
+                </div>
+                {detectErr && <p className="mt-2 text-[11.5px] text-err-300">{detectErr}</p>}
+                {detected && (
+                  <div className="mt-2.5 space-y-1 border-t border-ink-700/70 pt-2.5 text-[11.5px]">
+                    <div className="flex items-center gap-2 text-ok-300">
+                      <span className="font-semibold">{detected.label}</span>
+                      {detected.port && (
+                        <span className="rounded bg-ink-800 px-1.5 py-0.5 font-mono text-[10px] text-ink-300">
+                          port {detected.port}
+                        </span>
+                      )}
+                      {detected.branch && (
+                        <span className="rounded bg-ink-800 px-1.5 py-0.5 font-mono text-[10px] text-ink-300">
+                          {detected.branch}
+                        </span>
+                      )}
+                    </div>
+                    {detected.evidence.map((line, i) => (
+                      <div key={i} className="text-ink-400">
+                        • {line}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Service Name + Port */}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="sm:col-span-2">
+                  <label className="mb-1.5 block text-[12px] font-medium text-ink-400">
+                    Service name
+                  </label>
+                  <input
+                    value={name}
+                    onChange={(e) => {
+                      setNameTouched(true);
+                      setName(e.target.value);
+                    }}
+                    placeholder="my-service"
+                    className="h-10 w-full rounded-[10px] border border-ink-700 bg-ink-900 px-3 text-[13px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1.5 block text-[12px] font-medium text-ink-400">Port</label>
+                  <input
+                    value={port}
+                    onChange={(e) => setPort(e.target.value)}
+                    placeholder="3000"
+                    className="h-10 w-full rounded-[10px] border border-ink-700 bg-ink-900 px-3 font-mono text-[13px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+                  />
+                </div>
+              </div>
+
+              {/* Build / Start / Health */}
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
-                  <label className={LABEL} htmlFor="svc-branch">
-                    Branch
+                  <label className="mb-1.5 block text-[12px] font-medium text-ink-400">
+                    Build command (optional)
                   </label>
                   <input
-                    id="svc-branch"
-                    value={branch}
-                    onChange={(e) => setBranch(e.target.value)}
-                    placeholder="main"
-                    className={FIELD_MONO}
+                    value={buildCommand}
+                    onChange={(e) => setBuildCommand(e.target.value)}
+                    placeholder="npm run build"
+                    className="h-9 w-full rounded-[10px] border border-ink-700 bg-ink-900 px-3 font-mono text-[12px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
                   />
                 </div>
                 <div>
-                  <label className={LABEL} htmlFor="svc-dockerfile">
-                    Dockerfile path <span className="font-normal text-ink-500">(optional)</span>
+                  <label className="mb-1.5 block text-[12px] font-medium text-ink-400">
+                    Start command (optional)
                   </label>
                   <input
-                    id="svc-dockerfile"
-                    value={dockerfilePath}
-                    onChange={(e) => setDockerfilePath(e.target.value)}
-                    placeholder="Dockerfile"
-                    className={`${FIELD_MONO} placeholder-ink-500`}
+                    value={startCommand}
+                    onChange={(e) => setStartCommand(e.target.value)}
+                    placeholder="npm start"
+                    className="h-9 w-full rounded-[10px] border border-ink-700 bg-ink-900 px-3 font-mono text-[12px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
                   />
                 </div>
               </div>
-            </>
-          )}
 
-          {/* Auto-detect */}
-          <div className="rounded-[10px] border border-ink-700 bg-ink-900 p-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-[12px] font-medium text-ink-200">
-                <Zap size={13} className="text-brand-300" /> Language / runtime
-                <span className="text-ink-500">— auto-detected</span>
-              </div>
-              <button
-                type="button"
-                onClick={runDetect}
-                disabled={!canDetect || detecting}
-                className="flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-ink-700 bg-ink-800 px-2.5 text-[11px] text-ink-200 transition-colors duration-150 hover:border-ink-600 hover:text-ink-100 disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                {detecting ? <Loader2 size={11} className="spin-slow" /> : <Zap size={11} />}
-                {detecting ? 'Detecting…' : detected ? 'Re-detect' : 'Detect'}
-              </button>
-            </div>
-
-            {detectError && <p className="mt-2 text-[11px] text-err-300">{detectError}</p>}
-
-            {detected && (
-              <div className="animate-fade-in mt-3 space-y-2">
-                <div className="flex items-center gap-2">
-                  <CheckCircle2 size={13} className="text-ok-400" />
-                  <span className="text-[12px] font-medium text-ink-100">{detected.label}</span>
-                  <span className="font-mono text-[10px] uppercase tracking-[0.06em] text-ink-500">
-                    {detected.runtime}
-                  </span>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1.5 block text-[12px] font-medium text-ink-400">
+                    Health check path
+                  </label>
+                  <input
+                    value={healthcheckPath}
+                    onChange={(e) => setHealthcheckPath(e.target.value)}
+                    placeholder="/"
+                    className="h-9 w-full rounded-[10px] border border-ink-700 bg-ink-900 px-3 font-mono text-[12px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+                  />
                 </div>
-                {detected.evidence.length > 0 && (
-                  <ul className="space-y-0.5 pl-5 text-[11px] text-ink-400">
-                    {detected.evidence.map((e, i) => (
-                      <li key={i} className="list-disc">
-                        {e}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                {detected.notes.length > 0 && (
-                  <p className="text-[11px] text-ink-500">{detected.notes[0]}</p>
-                )}
+                <div className="flex flex-col justify-end gap-2 pb-1">
+                  <label className="flex cursor-pointer items-center gap-2 text-[12px] text-ink-300">
+                    <input
+                      type="checkbox"
+                      checked={publicNetworking}
+                      onChange={(e) => setPublicNetworking(e.target.checked)}
+                      className="h-3.5 w-3.5 accent-brand-500"
+                    />
+                    Public HTTP domain (Traefik)
+                  </label>
+                  {sourceType === 'repo' && (
+                    <label className="flex cursor-pointer items-center gap-2 text-[12px] text-ink-300">
+                      <input
+                        type="checkbox"
+                        checked={autoDeploy}
+                        onChange={(e) => setAutoDeploy(e.target.checked)}
+                        className="h-3.5 w-3.5 accent-brand-500"
+                      />
+                      Auto-deploy on push
+                    </label>
+                  )}
+                </div>
               </div>
-            )}
 
-            {!detected && !detecting && (
-              <p className="mt-2 text-[11px] leading-4 text-ink-500">
-                {mode === 'image'
-                  ? 'Enter an image URL, then detect to read its exposed port.'
-                  : 'Enter a repository URL, then detect to fill in the runtime, build and start commands, and port.'}
-              </p>
-            )}
-          </div>
+              <div>
+                <label className="mb-1.5 block text-[12px] font-medium text-ink-400">
+                  Environment variables (.env, optional)
+                </label>
+                <textarea
+                  value={envRaw}
+                  onChange={(e) => setEnvRaw(e.target.value)}
+                  rows={3}
+                  placeholder={'NODE_ENV=production\nDATABASE_URL=${{postgres.DATABASE_URL}}'}
+                  className="w-full rounded-[10px] border border-ink-700 bg-ink-900 p-3 font-mono text-[12px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+                />
+              </div>
+            </form>
+          )}
 
-          {/* Deploy options (Render-style) */}
-          <div className="rounded-[10px] border border-ink-700 bg-ink-900 p-3">
-            <div className="mb-3 text-[12px] font-medium text-ink-200">Deploy options</div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div>
-                <label className={LABEL} htmlFor="svc-build">
-                  Build command
-                </label>
-                <input
-                  id="svc-build"
-                  value={buildCommand}
-                  onChange={(e) => setBuildCommand(e.target.value)}
-                  placeholder="npm run build"
-                  className={`${FIELD_MONO} placeholder-ink-500`}
-                />
-              </div>
-              <div>
-                <label className={LABEL} htmlFor="svc-start">
-                  Start command
-                </label>
-                <input
-                  id="svc-start"
-                  value={startCommand}
-                  onChange={(e) => setStartCommand(e.target.value)}
-                  placeholder="npm start"
-                  className={`${FIELD_MONO} placeholder-ink-500`}
-                />
-              </div>
-              <div>
-                <label className={LABEL} htmlFor="svc-port">
-                  Port
-                </label>
-                <input
-                  id="svc-port"
-                  type="number"
-                  min={1}
-                  max={65535}
-                  value={port}
-                  onChange={(e) => setPort(e.target.value)}
-                  placeholder="3000"
-                  className={`${FIELD_MONO} placeholder-ink-500`}
-                />
-              </div>
-              <div>
-                <label className={LABEL} htmlFor="svc-health">
-                  Health check path
-                </label>
-                <input
-                  id="svc-health"
-                  value={healthcheckPath}
-                  onChange={(e) => setHealthcheckPath(e.target.value)}
-                  placeholder="/"
-                  className={`${FIELD_MONO} placeholder-ink-500`}
-                />
-              </div>
-            </div>
-            <div className="mt-3 border-t border-ink-800 pt-3">
-              <label className={LABEL} htmlFor="svc-env">
-                Environment variables <span className="font-normal text-ink-500">(.env, optional)</span>
-              </label>
-              <textarea
-                id="svc-env"
-                value={envRaw}
-                onChange={(e) => setEnvRaw(e.target.value)}
-                spellCheck={false}
-                rows={4}
-                placeholder={'DATABASE_URL=postgres://...\nNODE_ENV=production'}
-                className="w-full resize-y rounded-md border border-ink-700 bg-ink-800 p-3 font-mono text-[11px] leading-relaxed text-ink-100 placeholder-ink-600 transition-colors focus:border-brand-400"
-              />
-              <p className="mt-1.5 text-[11px] leading-4 text-ink-500">
-                Paste a .env file. One KEY=value per line; values are encrypted at rest.
-              </p>
-            </div>
-            <div className="mt-3 border-t border-ink-800 pt-3">
-              <div className="mb-2 text-[11px] text-ink-500">Auto-Deploy</div>
-              <label className="flex items-start gap-2 text-[12px] text-ink-300">
-                <input
-                  type="checkbox"
-                  checked={autoDeploy}
-                  onChange={(e) => setAutoDeploy(e.target.checked)}
-                  className="mt-0.5 h-3.5 w-3.5 accent-brand-500"
-                />
-                <span>
-                  On Commit
-                  <span className="block text-[11px] text-ink-500">
-                    Deploy automatically when you push to this branch.
-                  </span>
+          {err && (
+            <p
+              role="alert"
+              className="mt-3 rounded-[10px] border border-err-400/30 bg-err-950 px-3 py-2 text-[12px] text-err-300"
+            >
+              {err}
+              {createdService && (
+                <span className="mt-1 block text-ink-300">
+                  Service “{createdService.name}” was created — clicking retry will update its variables and deploy it instead of creating a duplicate.
                 </span>
-              </label>
-            </div>
-          </div>
-
-          {error && (
-            <div className="rounded-md border border-err-400/30 bg-err-950 px-3 py-2 text-[12px] text-err-300">
-              {error}
-            </div>
+              )}
+            </p>
           )}
         </div>
 
-        <div className="flex items-center justify-end gap-2 border-t border-ink-800 px-4 py-3.5 sm:px-5">
-          <button
-            type="button"
-            onClick={onClose}
-            className="h-9 rounded-[10px] border border-ink-700 px-3.5 text-[13px] text-ink-300 transition-colors duration-150 hover:border-ink-600 hover:text-ink-100"
-          >
-            Cancel
-          </button>
-          <button
-            type="submit"
-            disabled={busy}
-            className="btn-sheen btn-primary h-9 rounded-[10px] px-4 text-[13px] font-semibold text-white disabled:opacity-50"
-          >
-            {busy ? 'Deploying…' : 'Create & deploy'}
-          </button>
-        </div>
-      </form>
+        {sourceType !== 'template' && (
+          <div className="flex items-center justify-end gap-2 border-t border-ink-700 bg-ink-900/60 px-5 py-3">
+            <button
+              type="button"
+              onClick={onClose}
+              className="h-9 rounded-[10px] border border-ink-700 bg-ink-800 px-3.5 text-[12.5px] font-medium text-ink-200 hover:bg-ink-750"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              form="new-svc-form"
+              disabled={busy}
+              className="btn-primary btn-sheen inline-flex h-9 items-center gap-2 rounded-[10px] px-4 text-[12.5px] font-semibold text-ink-950 disabled:opacity-45"
+            >
+              {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              {createdService ? 'Retry deploy' : 'Create & deploy'}
+            </button>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

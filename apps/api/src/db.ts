@@ -132,6 +132,59 @@ CREATE TABLE IF NOT EXISTS login_events (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS login_events_created_idx ON login_events (created_at DESC);
+
+CREATE TABLE IF NOT EXISTS audit_events (
+  id bigserial PRIMARY KEY,
+  actor text NOT NULL DEFAULT 'admin',
+  action text NOT NULL,
+  target_type text,
+  target_id text,
+  target_name text,
+  project_id uuid REFERENCES projects(id) ON DELETE SET NULL,
+  environment_id uuid REFERENCES environments(id) ON DELETE SET NULL,
+  detail jsonb,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS audit_events_created_idx ON audit_events (created_at DESC);
+
+CREATE TABLE IF NOT EXISTS webhook_deliveries (
+  id bigserial PRIMARY KEY,
+  service_id uuid NOT NULL REFERENCES services(id) ON DELETE CASCADE,
+  event text NOT NULL,
+  delivery_id text,
+  status text NOT NULL,
+  detail text,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS webhook_deliveries_service_idx ON webhook_deliveries (service_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS metrics_samples (
+  id bigserial PRIMARY KEY,
+  service_id uuid NOT NULL REFERENCES services(id) ON DELETE CASCADE,
+  environment_id uuid NOT NULL REFERENCES environments(id) ON DELETE CASCADE,
+  cpu_percent double precision NOT NULL DEFAULT 0,
+  memory_bytes bigint NOT NULL DEFAULT 0,
+  memory_limit bigint NOT NULL DEFAULT 0,
+  net_rx bigint NOT NULL DEFAULT 0,
+  net_tx bigint NOT NULL DEFAULT 0,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS metrics_samples_lookup_idx ON metrics_samples (service_id, environment_id, created_at DESC);
+
+ALTER TABLE services ADD COLUMN IF NOT EXISTS restart_policy text NOT NULL DEFAULT 'unless-stopped';
+ALTER TABLE domains ADD COLUMN IF NOT EXISTS last_verified_at timestamptz;
+ALTER TABLE domains ADD COLUMN IF NOT EXISTS last_verify_status text;
+ALTER TABLE domains ADD COLUMN IF NOT EXISTS cf_synced boolean NOT NULL DEFAULT false;
+ALTER TABLE domains ADD COLUMN IF NOT EXISTS cf_zone_id text;
+ALTER TABLE domains ADD COLUMN IF NOT EXISTS cf_record_id text;
+ALTER TABLE domains ADD COLUMN IF NOT EXISTS cf_sync_error text;
+ALTER TABLE domains ADD COLUMN IF NOT EXISTS cf_synced_at timestamptz;
+ALTER TABLE deployments ADD COLUMN IF NOT EXISTS port integer;
+ALTER TABLE services ADD COLUMN IF NOT EXISTS git_username text;
+ALTER TABLE services ADD COLUMN IF NOT EXISTS git_token_enc text;
+ALTER TABLE services ADD COLUMN IF NOT EXISTS registry_server text;
+ALTER TABLE services ADD COLUMN IF NOT EXISTS registry_username text;
+ALTER TABLE services ADD COLUMN IF NOT EXISTS registry_password_enc text;
 `;
 
 /**

@@ -2,12 +2,18 @@ import type { FastifyInstance } from 'fastify';
 import { query, queryOne } from '../db.js';
 import { internalHostname, normalizeName, SERVICE_NAME_RE } from '@railclone/shared';
 import { config } from '../config.js';
-import { docker } from '../lib/docker.js';
-import { removeVolume } from '../lib/docker.js';
-import { removeServiceContainers } from '../lib/docker.js';
+import { docker, removeVolume, removeServiceContainers } from '../lib/docker.js';
 import { createDeployment, stopService, restartService, rollbackTo } from '../lib/deploy.js';
-import { ServiceRow, EnvRow } from '../lib/vars.js';
+import { ServiceRow, EnvRow, getRawVariables, setVariable } from '../lib/vars.js';
+import {
+  buildDnsInstructions,
+  getEffectiveCloudflareIds,
+  removeCloudflareDomain,
+  syncCloudflareDomain,
+} from '../lib/cloudflare.js';
 import { encrypt } from '../lib/crypto.js';
+import { recordAudit } from '../lib/audit.js';
+import { computeContainerStats } from '../lib/metrics.js';
 
 export async function uniqueServiceName(projectId: string, wanted: string): Promise<string> {
   const base = normalizeName(wanted);
@@ -31,31 +37,28 @@ async function resolveEnvId(serviceId: string, provided?: string): Promise<EnvRo
   }
   return (
     (await queryOne<EnvRow>(
-      "SELECT * FROM environments WHERE project_id = $1 AND is_default = true",
+      'SELECT * FROM environments WHERE project_id = $1 AND is_default = true',
       [service.project_id]
     )) || null
   );
 }
 
-function cpuStats(s: any): { cpu: number; memUsed: number; memLimit: number; netRx: number; netTx: number } {
-  const cpuDelta = (s.cpu_stats?.cpu_usage?.total_usage || 0) - (s.precpu_stats?.cpu_usage?.total_usage || 0);
-  const systemDelta = (s.cpu_stats?.system_cpu_usage || 0) - (s.precpu_stats?.system_cpu_usage || 0);
-  const onlineCpus = s.cpu_stats?.online_cpus || s.cpu_stats?.cpu_usage?.percpu_usage?.length || 1;
-  const cpu = systemDelta > 0 && cpuDelta > 0 ? (cpuDelta / systemDelta) * onlineCpus * 100 : 0;
-  let netRx = 0;
-  let netTx = 0;
-  for (const iface of Object.values(s.networks || {}) as any[]) {
-    netRx += iface?.rx_bytes || 0;
-    netTx += iface?.tx_bytes || 0;
-  }
+function sanitizeService(service: ServiceRow) {
+  const {
+    webhook_secret: webhookSecret,
+    git_token_enc: gitTokenEnc,
+    registry_password_enc: registryPasswordEnc,
+    ...safe
+  } = service;
   return {
-    cpu: Math.round(cpu * 100) / 100,
-    memUsed: s.memory_stats?.usage || 0,
-    memLimit: s.memory_stats?.limit || 0,
-    netRx,
-    netTx,
+    ...safe,
+    hasWebhookSecret: Boolean(webhookSecret),
+    hasGitToken: Boolean(gitTokenEnc),
+    hasRegistryPassword: Boolean(registryPasswordEnc),
   };
 }
+
+const VALID_RESTART = ['unless-stopped', 'always', 'on-failure', 'no'];
 
 export async function serviceRoutes(app: FastifyInstance) {
   // Create a service from an image or a git repo.
@@ -89,37 +92,93 @@ export async function serviceRoutes(app: FastifyInstance) {
         return reply.code(400).send({ error: 'Port must be between 1 and 65535' });
       }
     }
+    let cpuLimit: number | null = null;
+    if (body.cpuLimit !== undefined && body.cpuLimit !== null && body.cpuLimit !== '') {
+      const c = Number(body.cpuLimit);
+      if (!Number.isFinite(c) || c <= 0 || c > 64) {
+        return reply.code(400).send({ error: 'CPU limit must be between 0.1 and 64' });
+      }
+      cpuLimit = c;
+    }
+    let memoryLimit: number | null = null;
+    if (body.memoryLimit !== undefined && body.memoryLimit !== null && body.memoryLimit !== '') {
+      const m = Math.floor(Number(body.memoryLimit));
+      if (!Number.isFinite(m) || m < 16) {
+        return reply.code(400).send({ error: 'Memory limit must be at least 16 MB' });
+      }
+      memoryLimit = m;
+    }
 
-    const isTcp = body.checkType === 'tcp';
+    const checkType = ['http', 'tcp', 'none'].includes(body.checkType) ? body.checkType : 'http';
+    const restartPolicy = VALID_RESTART.includes(body.restartPolicy) ? body.restartPolicy : 'unless-stopped';
+
+    let posX = Number(body.posX ?? 0) || 0;
+    let posY = Number(body.posY ?? 0) || 0;
+    // Auto-place in a clean non-overlapping canvas slot when coordinates collide or are omitted.
+    const existingPos = await query<{ pos_x: number; pos_y: number }>(
+      'SELECT pos_x, pos_y FROM services WHERE project_id = $1',
+      [id]
+    );
+    const collides = (x: number, y: number) =>
+      existingPos.some((p) => Math.abs(p.pos_x - x) < 120 && Math.abs(p.pos_y - y) < 80);
+    if (existingPos.length > 0 && collides(posX, posY)) {
+      for (let i = 0; i < 100; i++) {
+        const cx = (i % 3) * 330;
+        const cy = Math.floor(i / 3) * 190;
+        if (!collides(cx, cy)) {
+          posX = cx;
+          posY = cy;
+          break;
+        }
+      }
+    }
+
     const svc = await queryOne<ServiceRow>(
       `INSERT INTO services
         (project_id, name, source_type, repo_url, branch, dockerfile_path, image, start_command,
          build_command, port, healthcheck_path, check_type, cpu_limit, memory_limit,
-         public_networking, auto_deploy, pos_x, pos_y)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+         public_networking, auto_deploy, restart_policy,
+         git_username, git_token_enc, registry_server, registry_username, registry_password_enc,
+         pos_x, pos_y)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)
        RETURNING *`,
       [
         id,
         name,
         sourceType,
-        sourceType === 'repo' ? String(body.repoUrl) : null,
+        sourceType === 'repo' ? String(body.repoUrl).trim() : null,
         body.branch || 'main',
         body.dockerfilePath || null,
-        sourceType === 'image' ? String(body.image) : null,
+        sourceType === 'image' ? String(body.image).trim() : null,
         body.startCommand || null,
         body.buildCommand || null,
         body.port ? Number(body.port) : null,
         body.healthcheckPath || '/',
-        isTcp ? 'tcp' : 'http',
-        body.cpuLimit ? Number(body.cpuLimit) : null,
-        body.memoryLimit ? Number(body.memoryLimit) : null,
+        checkType,
+        cpuLimit,
+        memoryLimit,
         body.publicNetworking === false ? false : true,
         body.autoDeploy === false ? false : true,
-        Number(body.posX ?? 0) || 0,
-        Number(body.posY ?? 0) || 0,
+        restartPolicy,
+        sourceType === 'repo' && body.gitUsername ? String(body.gitUsername).trim() : null,
+        sourceType === 'repo' && body.gitToken ? encrypt(String(body.gitToken).trim()) : null,
+        sourceType === 'image' && body.registryServer ? String(body.registryServer).trim() : null,
+        sourceType === 'image' && body.registryUsername ? String(body.registryUsername).trim() : null,
+        sourceType === 'image' && body.registryPassword ? encrypt(String(body.registryPassword)) : null,
+        posX,
+        posY,
       ]
     );
-    return reply.code(201).send(svc);
+    if (!svc) return reply.code(500).send({ error: 'Failed to create service' });
+    await recordAudit({
+      action: 'service.create',
+      targetType: 'service',
+      targetId: svc.id,
+      targetName: svc.name,
+      projectId: id,
+      detail: { sourceType, image: svc.image, repoUrl: svc.repo_url },
+    });
+    return reply.code(201).send(sanitizeService(svc));
   });
 
   app.get('/api/services/:id', async (req, reply) => {
@@ -139,20 +198,26 @@ export async function serviceRoutes(app: FastifyInstance) {
     );
     const deployments = await query(
       `SELECT * FROM deployments WHERE service_id = $1 AND environment_id = $2
-        ORDER BY created_at DESC LIMIT 25`,
+        ORDER BY created_at DESC LIMIT 30`,
       [id, env.id]
     );
     const active =
       deployments.find((d: any) => d.status === 'active') ||
       deployments.find((d: any) => d.image_tag) ||
       null;
-    const internalPort = service.port || 3000;
-    const { webhook_secret: webhookSecret, ...safeService } = service;
+    const internalPort =
+      service.port && service.port > 0
+        ? service.port
+        : active?.port && active.port > 0
+          ? Number(active.port)
+          : 3000;
     return {
-      ...safeService,
-      hasWebhookSecret: Boolean(webhookSecret),
+      ...sanitizeService(service),
       environmentId: env.id,
-      domains,
+      domains: domains.map((d: any) => ({
+        ...d,
+        dnsInstructions: buildDnsInstructions(String(d.host || ''), internalPort),
+      })),
       volumes,
       deployments,
       port: internalPort,
@@ -212,14 +277,28 @@ export async function serviceRoutes(app: FastifyInstance) {
     if (body.checkType !== undefined && ['http', 'tcp', 'none'].includes(body.checkType)) {
       set('check_type', body.checkType);
     }
+    if (body.restartPolicy !== undefined && VALID_RESTART.includes(body.restartPolicy)) {
+      set('restart_policy', body.restartPolicy);
+    }
     if (body.cpuLimit !== undefined) {
-      set('cpu_limit', body.cpuLimit === null || body.cpuLimit === '' ? null : Number(body.cpuLimit));
+      if (body.cpuLimit === null || body.cpuLimit === '') set('cpu_limit', null);
+      else {
+        const c = Number(body.cpuLimit);
+        if (!Number.isFinite(c) || c <= 0 || c > 64) {
+          return reply.code(400).send({ error: 'CPU limit must be between 0.1 and 64' });
+        }
+        set('cpu_limit', c);
+      }
     }
     if (body.memoryLimit !== undefined) {
-      set(
-        'memory_limit',
-        body.memoryLimit === null || body.memoryLimit === '' ? null : Math.max(16, Math.floor(Number(body.memoryLimit)))
-      );
+      if (body.memoryLimit === null || body.memoryLimit === '') set('memory_limit', null);
+      else {
+        const m = Math.floor(Number(body.memoryLimit));
+        if (!Number.isFinite(m) || m < 16) {
+          return reply.code(400).send({ error: 'Memory limit must be at least 16 MB' });
+        }
+        set('memory_limit', m);
+      }
     }
     if (body.publicNetworking !== undefined) set('public_networking', Boolean(body.publicNetworking));
     if (body.autoDeploy !== undefined) set('auto_deploy', Boolean(body.autoDeploy));
@@ -227,31 +306,168 @@ export async function serviceRoutes(app: FastifyInstance) {
       const secret = body.webhookSecret === null ? '' : String(body.webhookSecret);
       set('webhook_secret', secret ? encrypt(secret) : null);
     }
+    if (body.gitUsername !== undefined) {
+      set('git_username', body.gitUsername ? String(body.gitUsername).trim() : null);
+    }
+    if (body.gitToken !== undefined) {
+      const tok = body.gitToken === null ? '' : String(body.gitToken).trim();
+      set('git_token_enc', tok ? encrypt(tok) : null);
+    }
+    if (body.registryServer !== undefined) {
+      set('registry_server', body.registryServer ? String(body.registryServer).trim() : null);
+    }
+    if (body.registryUsername !== undefined) {
+      set('registry_username', body.registryUsername ? String(body.registryUsername).trim() : null);
+    }
+    if (body.registryPassword !== undefined) {
+      const pwd = body.registryPassword === null ? '' : String(body.registryPassword);
+      set('registry_password_enc', pwd ? encrypt(pwd) : null);
+    }
     if (body.posX !== undefined) set('pos_x', Number(body.posX) || 0);
     if (body.posY !== undefined) set('pos_y', Number(body.posY) || 0);
 
-    if (sets.length === 0) return service;
+    if (sets.length === 0) return sanitizeService(service);
     params.push(new Date());
     sets.push(`updated_at = $${params.length}`);
     const updated = await queryOne<ServiceRow>(
       `UPDATE services SET ${sets.join(', ')} WHERE id = $1 RETURNING *`,
       params
     );
-    if (updated) {
-      const { webhook_secret: webhookSecret, ...safe } = updated;
-      return { ...safe, hasWebhookSecret: Boolean(webhookSecret) };
+    // Avoid spamming audit log on drag position updates.
+    const isPositionOnly = sets.every((s) => s.startsWith('pos_x') || s.startsWith('pos_y') || s.startsWith('updated_at'));
+    if (updated && !isPositionOnly) {
+      // Re-sync Cloudflare domains whenever the service port changes.
+      if (body.port !== undefined && updated.port !== service.port && getEffectiveCloudflareIds().configured) {
+        const doms = await query<{ id: string; host: string }>(
+          'SELECT id, host FROM domains WHERE service_id = $1 AND (cf_synced = true OR is_generated = false)',
+          [id]
+        ).catch(() => []);
+        for (const d of doms) {
+          const sync = await syncCloudflareDomain(d.host, { servicePort: updated.port || 3000 });
+          await query(
+            `UPDATE domains
+                SET cf_synced = $2,
+                    cf_zone_id = COALESCE($3, cf_zone_id),
+                    cf_record_id = COALESCE($4, cf_record_id),
+                    cf_sync_error = $5,
+                    cf_synced_at = CASE WHEN $2 THEN now() ELSE cf_synced_at END
+              WHERE id = $1`,
+            [d.id, sync.ok, sync.zoneId || null, sync.recordId || null, sync.ok ? null : sync.error || 'Sync failed']
+          ).catch(() => {});
+        }
+      }
+      await recordAudit({
+        action: 'service.update',
+        targetType: 'service',
+        targetId: id,
+        targetName: updated.name,
+        projectId: updated.project_id,
+      });
     }
-    return updated;
+    return updated ? sanitizeService(updated) : updated;
   });
 
-  app.delete('/api/services/:id', async (req) => {
+  app.post('/api/services/:id/clone', async (req, reply) => {
     const { id } = req.params as { id: string };
-    const envs = await query('SELECT e.id FROM environments e JOIN services s ON s.project_id = e.project_id WHERE s.id = $1', [id]);
+    const body = (req.body || {}) as { environmentId?: string; name?: string };
+    const source = await queryOne<ServiceRow>('SELECT * FROM services WHERE id = $1', [id]);
+    if (!source) return reply.code(404).send({ error: 'Service not found' });
+    const env = await resolveEnvId(id, body.environmentId);
+    if (!env) return reply.code(404).send({ error: 'Environment not found' });
+    const name = await uniqueServiceName(source.project_id, body.name || `${source.name}-copy`);
+    const cloned = await queryOne<ServiceRow>(
+      `INSERT INTO services
+        (project_id, name, source_type, repo_url, branch, dockerfile_path, image, start_command,
+         build_command, port, healthcheck_path, check_type, cpu_limit, memory_limit,
+         public_networking, auto_deploy, restart_policy,
+         git_username, git_token_enc, registry_server, registry_username, registry_password_enc,
+         pos_x, pos_y)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)
+       RETURNING *`,
+      [
+        source.project_id,
+        name,
+        source.source_type,
+        source.repo_url,
+        source.branch,
+        source.dockerfile_path,
+        source.image,
+        source.start_command,
+        source.build_command,
+        source.port,
+        source.healthcheck_path,
+        source.check_type,
+        source.cpu_limit,
+        source.memory_limit,
+        source.public_networking,
+        source.auto_deploy,
+        (source as any).restart_policy || 'unless-stopped',
+        source.git_username,
+        source.git_token_enc,
+        source.registry_server,
+        source.registry_username,
+        source.registry_password_enc,
+        source.pos_x + 40,
+        source.pos_y + 40,
+      ]
+    );
+    if (!cloned) return reply.code(500).send({ error: 'Failed to clone service' });
+    const { services: vars } = await getRawVariables(env.id);
+    const own = vars[source.name] || {};
+    for (const [k, v] of Object.entries(own)) {
+      await setVariable(env.id, cloned.id, k, v);
+    }
+    await recordAudit({
+      action: 'service.clone',
+      targetType: 'service',
+      targetId: cloned.id,
+      targetName: cloned.name,
+      projectId: source.project_id,
+      environmentId: env.id,
+      detail: { clonedFrom: source.name },
+    });
+    return reply.code(201).send(sanitizeService(cloned));
+  });
+
+  app.delete('/api/services/:id', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const service = await queryOne<ServiceRow>('SELECT * FROM services WHERE id = $1', [id]);
+    if (!service) return reply.code(404).send({ error: 'Service not found' });
+
+    // Remove Cloudflare Tunnel routes & DNS CNAME records BEFORE DB cascade deletes domain rows.
+    const cfRemoved: string[] = [];
+    if (getEffectiveCloudflareIds().configured) {
+      const doms = await query<{
+        host: string;
+        cf_synced: boolean;
+        is_generated: boolean;
+        cf_zone_id: string | null;
+        cf_record_id: string | null;
+      }>('SELECT host, cf_synced, is_generated, cf_zone_id, cf_record_id FROM domains WHERE service_id = $1', [id]);
+      for (const d of doms) {
+        if (!d.cf_synced && d.is_generated) continue;
+        const r = await removeCloudflareDomain(d.host, {
+          zoneId: d.cf_zone_id,
+          recordId: d.cf_record_id,
+        }).catch(() => null);
+        if (r?.ok) cfRemoved.push(d.host);
+      }
+    }
+
+    const envs = await query('SELECT id FROM environments WHERE project_id = $1', [service.project_id]);
     for (const e of envs) await removeServiceContainers(id, e.id);
     const vols = await query('SELECT docker_name FROM volumes WHERE service_id = $1', [id]);
-    for (const v of vols) await removeVolume(v.docker_name);
+    for (const v of vols) await removeVolume(v.docker_name).catch(() => {});
     await query('DELETE FROM services WHERE id = $1', [id]);
-    return { ok: true };
+    await recordAudit({
+      action: 'service.delete',
+      targetType: 'service',
+      targetId: id,
+      targetName: service.name,
+      projectId: service.project_id,
+      detail: cfRemoved.length ? { cloudflareDomainsRemoved: cfRemoved } : null,
+    });
+    return { ok: true, cloudflareDomainsRemoved: cfRemoved };
   });
 
   app.post('/api/services/:id/deploy', async (req, reply) => {
@@ -268,6 +484,15 @@ export async function serviceRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: 'Set an image first' });
     }
     const dep = await createDeployment({ serviceId: id, environmentId: env.id });
+    await recordAudit({
+      action: 'deployment.create',
+      targetType: 'service',
+      targetId: id,
+      targetName: service.name,
+      projectId: service.project_id,
+      environmentId: env.id,
+      detail: { deploymentId: dep.id },
+    });
     return reply.code(202).send(dep);
   });
 
@@ -276,28 +501,62 @@ export async function serviceRoutes(app: FastifyInstance) {
     const body = (req.body || {}) as any;
     const service = await queryOne<ServiceRow>('SELECT * FROM services WHERE id = $1', [id]);
     if (!service) return reply.code(404).send({ error: 'Service not found' });
+    if (service.source_type === 'repo' && !service.repo_url) {
+      return reply.code(400).send({ error: 'Set a repository URL first' });
+    }
+    if (service.source_type === 'image' && !service.image) {
+      return reply.code(400).send({ error: 'Set an image first' });
+    }
     const env = await resolveEnvId(id, body.environmentId);
     if (!env) return reply.code(404).send({ error: 'Environment not found' });
     const dep = await createDeployment({ serviceId: id, environmentId: env.id });
+    await recordAudit({
+      action: 'deployment.redeploy',
+      targetType: 'service',
+      targetId: id,
+      targetName: service.name,
+      projectId: service.project_id,
+      environmentId: env.id,
+      detail: { deploymentId: dep.id },
+    });
     return reply.code(202).send(dep);
   });
 
   app.post('/api/services/:id/stop', async (req, reply) => {
     const { id } = req.params as { id: string };
     const body = (req.body || {}) as any;
+    const service = await queryOne<ServiceRow>('SELECT * FROM services WHERE id = $1', [id]);
     const env = await resolveEnvId(id, body.environmentId);
-    if (!env) return reply.code(404).send({ error: 'Environment not found' });
+    if (!env || !service) return reply.code(404).send({ error: 'Environment or service not found' });
     const stopped = await stopService(id, env.id);
+    await recordAudit({
+      action: 'service.stop',
+      targetType: 'service',
+      targetId: id,
+      targetName: service.name,
+      projectId: service.project_id,
+      environmentId: env.id,
+    });
     return { ok: true, stopped };
   });
 
   app.post('/api/services/:id/restart', async (req, reply) => {
     const { id } = req.params as { id: string };
     const body = (req.body || {}) as any;
+    const service = await queryOne<ServiceRow>('SELECT * FROM services WHERE id = $1', [id]);
     const env = await resolveEnvId(id, body.environmentId);
-    if (!env) return reply.code(404).send({ error: 'Environment not found' });
+    if (!env || !service) return reply.code(404).send({ error: 'Environment or service not found' });
     const result = await restartService(id, env.id);
     if (result === 'none') return reply.code(409).send({ error: 'Nothing to restart — deploy the service first' });
+    await recordAudit({
+      action: 'service.restart',
+      targetType: 'service',
+      targetId: id,
+      targetName: service.name,
+      projectId: service.project_id,
+      environmentId: env.id,
+      detail: { result },
+    });
     return { ok: true, result };
   });
 
@@ -310,8 +569,19 @@ export async function serviceRoutes(app: FastifyInstance) {
       id,
     ]);
     if (!target) return reply.code(404).send({ error: 'Deployment not found' });
-    const dep = await rollbackTo(deploymentId);
-    return reply.code(202).send(dep);
+    try {
+      const dep = await rollbackTo(deploymentId);
+      await recordAudit({
+        action: 'deployment.rollback',
+        targetType: 'service',
+        targetId: id,
+        environmentId: target.environment_id,
+        detail: { targetDeploymentId: deploymentId, newDeploymentId: dep.id },
+      });
+      return reply.code(202).send(dep);
+    } catch (err: any) {
+      return reply.code(400).send({ error: err?.message || 'Rollback failed' });
+    }
   });
 
   app.get('/api/services/:id/deployments', async (req, reply) => {
@@ -324,6 +594,44 @@ export async function serviceRoutes(app: FastifyInstance) {
         ORDER BY created_at DESC LIMIT 50`,
       [id, env.id]
     );
+  });
+
+  // Download runtime logs as plain text
+  app.get('/api/services/:id/logs', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const environmentId = (req.query as any)?.environmentId as string | undefined;
+    const tail = Math.min(5000, Math.max(50, Number((req.query as any)?.tail || 1000)));
+    const service = await queryOne<ServiceRow>('SELECT * FROM services WHERE id = $1', [id]);
+    const env = await resolveEnvId(id, environmentId);
+    if (!env || !service) return reply.code(404).send({ error: 'Service or environment not found' });
+    const active = await queryOne(
+      `SELECT container_id FROM deployments
+        WHERE service_id = $1 AND environment_id = $2 AND status = 'active'
+        ORDER BY created_at DESC LIMIT 1`,
+      [id, env.id]
+    );
+    if (!active?.container_id) return reply.code(404).send({ error: 'No running container' });
+    const c = docker.getContainer(active.container_id);
+    const info = await c.inspect();
+    const buf = (await c.logs({ stdout: true, stderr: true, tail, timestamps: true } as any)) as unknown as Buffer;
+    let text = '';
+    if (info.Config?.Tty || !Buffer.isBuffer(buf)) {
+      text = String(buf);
+    } else {
+      let off = 0;
+      const parts: string[] = [];
+      while (off + 8 <= buf.length) {
+        const size = buf.readUInt32BE(off + 4);
+        if (off + 8 + size > buf.length) break;
+        parts.push(buf.subarray(off + 8, off + 8 + size).toString('utf8'));
+        off += 8 + size;
+      }
+      text = parts.length > 0 ? parts.join('') : buf.toString('utf8');
+    }
+    reply
+      .header('content-type', 'text/plain; charset=utf-8')
+      .header('content-disposition', `attachment; filename="${service.name}-runtime.log"`);
+    return text;
   });
 
   app.get('/api/services/:id/metrics', async (req, reply) => {
@@ -343,16 +651,54 @@ export async function serviceRoutes(app: FastifyInstance) {
       const container = docker.getContainer(active.container_id);
       const stats: any = await container.stats({ stream: false } as any);
       const info = await container.inspect();
+      const s = computeContainerStats(stats);
       return {
         running: info.State.Running,
         status: info.State.Status,
         restarts: info.RestartCount,
-        ...cpuStats(stats),
+        cpu: s.cpuPercent,
+        memUsed: s.memoryBytes,
+        memLimit: s.memoryLimit,
+        netRx: s.netRx,
+        netTx: s.netTx,
         ts: Date.now(),
       };
     } catch {
       return { running: false, cpu: 0, memUsed: 0, memLimit: 0, netRx: 0, netTx: 0, ts: Date.now() };
     }
+  });
+
+  app.get('/api/services/:id/metrics/history', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const environmentId = (req.query as any)?.environmentId as string | undefined;
+    const range = String((req.query as any)?.range || '1h');
+    const interval =
+      range === '15m'
+        ? '15 minutes'
+        : range === '6h'
+          ? '6 hours'
+          : range === '24h'
+            ? '24 hours'
+            : '1 hour';
+    const env = await resolveEnvId(id, environmentId);
+    if (!env) return reply.code(404).send({ error: 'Environment not found' });
+    const rows = await query(
+      `SELECT cpu_percent, memory_bytes, memory_limit, net_rx, net_tx, created_at
+         FROM metrics_samples
+        WHERE service_id = $1 AND environment_id = $2
+          AND created_at >= now() - $3::interval
+        ORDER BY created_at ASC
+        LIMIT 300`,
+      [id, env.id, interval]
+    );
+    return rows.map((r) => ({
+      ts: new Date(r.created_at).getTime(),
+      cpu: Number(r.cpu_percent || 0),
+      memUsed: Number(r.memory_bytes || 0),
+      memLimit: Number(r.memory_limit || 0),
+      netRx: Number(r.net_rx || 0),
+      netTx: Number(r.net_tx || 0),
+    }));
   });
 }
 

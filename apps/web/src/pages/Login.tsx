@@ -1,10 +1,16 @@
 import { FormEvent, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { Eye, EyeOff, Lock, Server } from 'lucide-react';
 import { api } from '../api';
+import { useAuth } from '../context/AuthContext';
 import Logo from '../components/Logo';
 
-export default function Login({ onLogin }: { onLogin: () => void }) {
+export default function Login({ returnTo }: { returnTo?: string }) {
+  const { setAuthenticated } = useAuth();
+  const navigate = useNavigate();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [showPass, setShowPass] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [shake, setShake] = useState(0);
@@ -14,8 +20,14 @@ export default function Login({ onLogin }: { onLogin: () => void }) {
     setBusy(true);
     setError('');
     try {
-      await api('/auth/login', { method: 'POST', body: { username, password } });
-      onLogin();
+      const res = await api<{ ok: boolean; user: string; lastLogin: any }>('/auth/login', {
+        method: 'POST',
+        body: { username, password },
+      });
+      setAuthenticated({ user: res.user || username, lastLogin: res.lastLogin || null });
+      if (returnTo && returnTo !== '/' && returnTo.startsWith('/')) {
+        navigate(returnTo, { replace: true });
+      }
     } catch (err: any) {
       setError(err.message || 'Login failed');
       setShake((n) => n + 1);
@@ -25,23 +37,23 @@ export default function Login({ onLogin }: { onLogin: () => void }) {
   }
 
   return (
-    <div className="page-enter relative flex h-full items-center justify-center overflow-hidden bg-ink-900 px-4">
-      <div className="nebula" />
-      <div className="canvas-dots opacity-70" />
-      <div className="relative w-full max-w-[380px]">
-        <div className="animate-pop-in mb-6 flex flex-col items-center gap-3">
-          <Logo size={40} />
+    <div className="page-enter relative flex h-full items-center justify-center overflow-hidden px-4">
+      <div className="relative w-full max-w-[392px]">
+        <div className="animate-pop-in mb-6 flex flex-col items-center gap-3.5">
+          <Logo size={44} />
           <div className="text-center">
-            <h1 className="font-display text-[22px] font-semibold leading-[1.15] tracking-[-0.015em] text-ink-100">
-              Login to RailClone
+            <h1 className="font-display text-[24px] font-semibold leading-[1.15] tracking-[-0.02em] text-ink-100">
+              Sign in to Dockyard
             </h1>
-            <p className="mt-1 text-[13px] text-ink-400">Self-hosted deployment platform</p>
+            <p className="mt-1 text-[13px] text-ink-400">
+              Self-hosted Docker PaaS &amp; orchestration console
+            </p>
           </div>
         </div>
         <form
           key={shake}
           onSubmit={submit}
-          className={`rounded-[14px] border border-ink-700 bg-ink-850/90 p-5 shadow-[0_24px_60px_rgba(5,3,12,0.55)] backdrop-blur sm:p-7 ${
+          className={`rounded-[16px] border border-ink-700 bg-ink-850/90 p-6 shadow-[0_28px_70px_rgba(5,3,12,0.6)] backdrop-blur-xl sm:p-7 ${
             shake > 0 && error ? 'animate-shake' : 'animate-pop-in'
           }`}
           style={{ animationDelay: shake > 0 ? undefined : '60ms' }}
@@ -55,6 +67,8 @@ export default function Login({ onLogin }: { onLogin: () => void }) {
               type="text"
               autoFocus
               autoComplete="username"
+              aria-invalid={Boolean(error)}
+              aria-describedby={error ? 'login-error' : undefined}
               value={username}
               onChange={(e) => setUsername(e.target.value)}
               placeholder="admin"
@@ -66,19 +80,35 @@ export default function Login({ onLogin }: { onLogin: () => void }) {
             <label htmlFor="login-password" className="mb-1.5 block text-[12px] font-medium text-ink-400">
               Admin password
             </label>
-            <input
-              id="login-password"
-              type="password"
-              autoComplete="current-password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="Enter your admin password"
-              className="h-10 w-full rounded-[10px] border border-ink-700 bg-ink-800 px-3 text-[13px] text-ink-100 placeholder-ink-500 transition-colors duration-150 focus:border-brand-400"
-            />
+            <div className="relative">
+              <input
+                id="login-password"
+                type={showPass ? 'text' : 'password'}
+                autoComplete="current-password"
+                aria-invalid={Boolean(error)}
+                aria-describedby={error ? 'login-error' : undefined}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="Enter your admin password"
+                className="h-10 w-full rounded-[10px] border border-ink-700 bg-ink-800 pl-3 pr-10 text-[13px] text-ink-100 placeholder-ink-500 transition-colors duration-150 focus:border-brand-400"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPass((v) => !v)}
+                aria-label={showPass ? 'Hide password' : 'Show password'}
+                className="absolute right-2 top-1/2 -translate-y-1/2 rounded-[6px] p-1.5 text-ink-500 transition hover:text-ink-200"
+              >
+                {showPass ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+              </button>
+            </div>
           </div>
 
           {error && (
-            <p className="animate-pop-in mt-3 rounded-[10px] border border-err-400/30 bg-err-950 px-3 py-2 text-[12px] text-err-300">
+            <p
+              id="login-error"
+              role="alert"
+              className="animate-pop-in mt-3 rounded-[10px] border border-err-400/30 bg-err-950 px-3 py-2 text-[12px] text-err-300"
+            >
               {error}
             </p>
           )}
@@ -86,14 +116,23 @@ export default function Login({ onLogin }: { onLogin: () => void }) {
           <button
             type="submit"
             disabled={busy || !username || !password}
-            className="btn-sheen btn-primary mt-4 flex h-10 w-full items-center justify-center gap-2 rounded-[10px] text-[13px] font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+            className="btn-sheen btn-primary mt-5 flex h-10 w-full items-center justify-center gap-2 rounded-[11px] text-[13px] font-semibold text-ink-950 disabled:cursor-not-allowed disabled:opacity-45"
           >
-            {busy && <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white/70 border-t-transparent" />}
+            {busy && <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-ink-950/60 border-t-transparent" />}
             {busy ? 'Signing in…' : 'Sign in'}
           </button>
+
+          <div className="mt-5 flex items-center justify-between border-t border-ink-700/70 pt-3.5 text-[11px] text-ink-500">
+            <span className="inline-flex items-center gap-1.5">
+              <Lock className="h-3 w-3" /> Encrypted session
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <Server className="h-3 w-3" /> Single-host mode
+            </span>
+          </div>
         </form>
         <p className="animate-fade-in mt-4 text-center text-[11px] text-ink-500" style={{ animationDelay: '180ms' }}>
-          Set{' '}
+          Configured via{' '}
           <code className="rounded bg-ink-800 px-1.5 py-0.5 font-mono text-[10px] text-ink-300">
             ADMIN_USERNAME
           </code>{' '}

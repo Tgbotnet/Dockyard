@@ -22,6 +22,11 @@ export interface ServiceRow {
   public_networking: boolean;
   auto_deploy: boolean;
   webhook_secret: string | null;
+  git_username: string | null;
+  git_token_enc: string | null;
+  registry_server: string | null;
+  registry_username: string | null;
+  registry_password_enc: string | null;
   host_port: number | null;
   pos_x: number;
   pos_y: number;
@@ -70,8 +75,8 @@ export async function deleteVariable(
     ]);
   } else {
     await query(
-      'DELETE FROM variables WHERE environment_id = $1 AND service_id IS NULL AND key = $3',
-      [environmentId, serviceId, key]
+      'DELETE FROM variables WHERE environment_id = $1 AND service_id IS NULL AND key = $2',
+      [environmentId, key]
     );
   }
 }
@@ -109,10 +114,11 @@ export function detectPort(service: ServiceRow, imagePort: number | null): numbe
   if (service.port && service.port > 0) return service.port;
   if (imagePort && imagePort > 0) return imagePort;
   if (service.check_type === 'tcp') {
-    if (service.image?.startsWith('postgres')) return 5432;
-    if (service.image?.startsWith('redis')) return 6379;
-    if (service.image?.startsWith('mysql')) return 3306;
-    if (service.image?.startsWith('mongo')) return 27017;
+    const baseImg = (service.image || '').toLowerCase().replace(/^docker\.io\/library\//, '').replace(/^docker\.io\//, '');
+    if (baseImg.startsWith('postgres')) return 5432;
+    if (baseImg.startsWith('redis')) return 6379;
+    if (baseImg.startsWith('mysql') || baseImg.startsWith('mariadb')) return 3306;
+    if (baseImg.startsWith('mongo')) return 27017;
   }
   return 3000;
 }
@@ -125,6 +131,7 @@ export function buildSpecials(opts: {
   ports: Map<string, number>;
   hostPorts?: Map<string, number | null>;
 }): Record<string, Record<string, string>> {
+  const envName = opts.environments[0]?.name || 'production';
   const out: Record<string, Record<string, string>> = {};
   for (const svc of opts.services) {
     const domains = opts.domainsByService.get(svc.id) || [];
@@ -132,7 +139,8 @@ export function buildSpecials(opts: {
     const sp: Record<string, string> = {
       PORT: String(port),
       RAILWAY_PRIVATE_DOMAIN: internalHostname(svc.name),
-      RAILWAY_ENVIRONMENT_NAME: opts.project.name, // overwritten per environment below when known
+      RAILWAY_ENVIRONMENT: envName,
+      RAILWAY_ENVIRONMENT_NAME: envName,
       RAILWAY_PROJECT_NAME: opts.project.name,
       RAILWAY_SERVICE_NAME: svc.name,
     };

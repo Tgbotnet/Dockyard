@@ -29,9 +29,58 @@ export interface DetectResult {
   notes: string[];
 }
 
-function run(cmd: string, args: string[], cwd?: string, timeoutMs = 45_000): Promise<string> {
+function redact(text: string, extraSecrets: string[] = []): string {
+  let out = text;
+  const secrets = [config.githubToken, ...extraSecrets].filter((s): s is string => Boolean(s && s.length >= 4));
+  for (const s of secrets) {
+    out = out.split(s).join('***');
+    const enc = encodeURIComponent(s);
+    if (enc !== s) out = out.split(enc).join('***');
+  }
+  return out;
+}
+
+function detectGitAuthArgs(repoUrl: string, username?: string, token?: string): {
+  args: string[];
+  secrets: string[];
+} {
+  if (!/^https?:\/\//i.test(repoUrl) || repoUrl.includes('@')) return { args: [], secrets: [] };
+  const effectiveToken =
+    token?.trim() || (config.githubToken && /^https:\/\/github\.com\//i.test(repoUrl) ? config.githubToken : '');
+  if (!effectiveToken) return { args: [], secrets: [] };
+  const lower = repoUrl.toLowerCase();
+  const user =
+    username?.trim() ||
+    (lower.includes('gitlab.') ? 'oauth2' : lower.includes('bitbucket.') ? 'x-token-auth' : 'x-access-token');
+  const basic = Buffer.from(`${user}:${effectiveToken}`).toString('base64');
+  return {
+    args: ['-c', 'credential.helper=', '-c', `http.extraHeader=Authorization: Basic ${basic}`],
+    secrets: [effectiveToken, basic],
+  };
+}
+
+function validateDetectRepoUrl(repoUrl: string): void {
+  const trimmed = repoUrl.trim();
+  if (!trimmed || trimmed.startsWith('-')) throw new Error('Invalid repository URL');
+  const ok =
+    /^https?:\/\/[^\s]+$/i.test(trimmed) ||
+    /^git@[a-zA-Z0-9._-]+:[a-zA-Z0-9._\-/]+(?:\.git)?$/.test(trimmed);
+  if (!ok) throw new Error('Only http://, https://, and git@ repository URLs are allowed');
+}
+
+function run(
+  cmd: string,
+  args: string[],
+  cwd?: string,
+  timeoutMs = 45_000,
+  extraSecrets: string[] = []
+): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(cmd, args, {
+      cwd,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+    });
     let out = '';
     let err = '';
     const timer = setTimeout(() => {
@@ -42,32 +91,33 @@ function run(cmd: string, args: string[], cwd?: string, timeoutMs = 45_000): Pro
     child.stderr.on('data', (d) => (err += String(d)));
     child.on('error', (e) => {
       clearTimeout(timer);
-      reject(e);
+      reject(new Error(redact(e.message, extraSecrets)));
     });
     child.on('close', (code) => {
       clearTimeout(timer);
       if (code === 0) resolve(out);
-      else reject(new Error(`${cmd} exited ${code}: ${err.slice(0, 400)}`));
+      else reject(new Error(`${cmd} exited ${code}: ${redact(err.slice(0, 400), extraSecrets)}`));
     });
   });
 }
 
-function authUrl(repoUrl: string): string {
-  if (config.githubToken && /^https:\/\/github\.com\//i.test(repoUrl) && !repoUrl.includes('@')) {
-    return repoUrl.replace('https://', `https://x-access-token:${config.githubToken}@`);
-  }
-  return repoUrl;
-}
-
 /** Detect from a repository URL by shallow-cloning it into a temp dir. */
-export async function detectRepo(repoUrl: string, branch?: string): Promise<DetectResult> {
+export async function detectRepo(
+  repoUrl: string,
+  branch?: string,
+  gitUsername?: string,
+  gitToken?: string
+): Promise<DetectResult> {
+  validateDetectRepoUrl(repoUrl);
+  if (branch && branch.startsWith('-')) throw new Error('Invalid branch name');
+  const { args: authArgs, secrets } = detectGitAuthArgs(repoUrl, gitUsername, gitToken);
   const evidence: string[] = [];
   const notes: string[] = [];
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'dockyard-detect-'));
   try {
-    const args = ['clone', '--depth', '1'];
+    const args = [...authArgs, 'clone', '--depth', '1'];
     if (branch) args.push('--branch', branch);
-    args.push(authUrl(repoUrl), dir);
+    args.push('--', repoUrl, dir);
     let actualBranch: string | null = branch || null;
     const unknown = (notes: string[]): DetectResult => ({
       kind: 'repo',
@@ -83,7 +133,7 @@ export async function detectRepo(repoUrl: string, branch?: string): Promise<Dete
       notes,
     });
     try {
-      await run('git', args, undefined, 60_000);
+      await run('git', args, undefined, 60_000, secrets);
       evidence.push('cloned repository');
     } catch (err: any) {
       if (!branch) {
@@ -94,7 +144,7 @@ export async function detectRepo(repoUrl: string, branch?: string): Promise<Dete
       try {
         await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
         await fs.mkdir(dir, { recursive: true });
-        await run('git', ['clone', '--depth', '1', authUrl(repoUrl), dir], undefined, 60_000);
+        await run('git', [...authArgs, 'clone', '--depth', '1', '--', repoUrl, dir], undefined, 60_000, secrets);
         evidence.push(`branch "${branch}" not found — using the repo default branch`);
         actualBranch = null;
         try {
@@ -333,14 +383,39 @@ export async function detectImage(image: string): Promise<DetectResult> {
   };
 }
 
+let activeDetects = 0;
+const MAX_CONCURRENT_DETECTS = 3;
+
 export async function detectRoutes(app: FastifyInstance) {
   app.post('/api/detect', async (req, reply) => {
-    const body = (req.body || {}) as { sourceType?: string; repoUrl?: string; branch?: string; image?: string };
+    const body = (req.body || {}) as {
+      sourceType?: string;
+      repoUrl?: string;
+      branch?: string;
+      image?: string;
+      gitUsername?: string;
+      gitToken?: string;
+    };
     if (body.sourceType === 'image') {
       if (!body.image?.trim()) return reply.code(400).send({ error: 'Image is required' });
       return detectImage(body.image.trim());
     }
     if (!body.repoUrl?.trim()) return reply.code(400).send({ error: 'Repository URL is required' });
-    return detectRepo(body.repoUrl.trim(), body.branch?.trim() || undefined);
+    if (activeDetects >= MAX_CONCURRENT_DETECTS) {
+      return reply.code(429).send({ error: 'Too many repository detections running. Please retry shortly.' });
+    }
+    activeDetects++;
+    try {
+      return await detectRepo(
+        body.repoUrl.trim(),
+        body.branch?.trim() || undefined,
+        body.gitUsername?.trim() || undefined,
+        body.gitToken || undefined
+      );
+    } catch (err: any) {
+      return reply.code(400).send({ error: redact(err?.message || String(err)) });
+    } finally {
+      activeDetects--;
+    }
   });
 }

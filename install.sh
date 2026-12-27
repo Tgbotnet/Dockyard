@@ -44,7 +44,15 @@ set -a
 source .env
 set +a
 
-# --- build + start ---
+# Enable Docker auto-start on server reboot when systemd is available.
+if command -v systemctl >/dev/null 2>&1; then
+  if ! systemctl is-enabled docker >/dev/null 2>&1; then
+    info "Enabling Docker service to start automatically on server reboot…"
+    (sudo systemctl enable docker || systemctl enable docker || true) >/dev/null 2>&1
+  fi
+fi
+
+# --- pull latest image + start ---
 PROFILE_ARGS=()
 if [ -n "${DATABASE_URL:-}" ]; then
   info "Using external PostgreSQL from DATABASE_URL."
@@ -58,7 +66,14 @@ else
   info "REDIS_URL is empty — using bundled local Redis (profile: local-redis)."
   PROFILE_ARGS+=(--profile local-redis)
 fi
-docker compose "${PROFILE_ARGS[@]}" up -d --build
+if [ "${BUILD_LOCAL:-0}" = "1" ]; then
+  info "Building Dockyard image locally (BUILD_LOCAL=1)…"
+  docker compose "${PROFILE_ARGS[@]}" up -d --build
+else
+  info "Pulling latest image (${DOCKYARD_IMAGE:-ghcr.io/tgbotnet/dockyard:latest}) and starting stack…"
+  docker compose "${PROFILE_ARGS[@]}" pull || info "Could not pull from registry — falling back to local build"
+  docker compose "${PROFILE_ARGS[@]}" up -d || docker compose "${PROFILE_ARGS[@]}" up -d --build
+fi
 
 info "Waiting for the API to become healthy…"
 for i in $(seq 1 60); do

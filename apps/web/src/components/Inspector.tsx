@@ -1,1402 +1,2215 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle,
-  ChevronDown,
-  ChevronUp,
+  Activity,
+  Ban,
+  Box,
+  Check,
+  CheckCircle2,
   Copy,
   Database,
+  Download,
+  ExternalLink,
   Eye,
   EyeOff,
+  GitBranch,
   Globe,
   HardDrive,
+  History,
   KeyRound,
+  Loader2,
   Play,
   Plus,
   RefreshCw,
   RotateCcw,
   Save,
-  Settings as SettingsIcon,
+  Search,
+  Settings,
   Square,
   Terminal,
   Trash2,
+  Upload,
+  Webhook,
   X,
-  Zap,
+  XCircle,
 } from 'lucide-react';
+import { parseEnvFile, serializeEnvFile } from '@railclone/shared';
 import { api, formatBytes, statusStyle, timeAgo } from '../api';
-import { serializeEnvFile, parseEnvFile, internalHostname } from '@railclone/shared';
-import type { ServiceDetail, Deployment } from '../types';
+import { Deployment, ServiceDetail } from '../types';
+import { useVisibilityPolling } from '../hooks/useVisibilityPolling';
+import { useToast } from './Toast';
+import { ConfirmDialog } from './ConfirmDialog';
 import Sparkline from './Sparkline';
+import TerminalTab from './TerminalTab';
 
-interface Props {
-  serviceId: string;
-  environmentId: string;
-  envName: string;
-  tab: InspectorTab;
-  onTabChange: (tab: InspectorTab) => void;
-  onClose: () => void;
-  onOpenLogs: (deploymentId: string, isActive: boolean, title: string) => void;
-  onChanged: () => void;
+export type InspectorTab = 'deployments' | 'variables' | 'metrics' | 'terminal' | 'settings';
+
+function formatDuration(start?: string | null, end?: string | null): string | null {
+  if (!start) return null;
+  const t0 = new Date(start).getTime();
+  const t1 = end ? new Date(end).getTime() : Date.now();
+  const ms = Math.max(0, t1 - t0);
+  if (ms < 1000) return `${ms}ms`;
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s}s`;
+  return `${Math.floor(s / 60)}m ${s % 60}s`;
 }
 
-export type InspectorTab = 'deployments' | 'variables' | 'metrics' | 'settings';
+function stableStringify(obj: Record<string, any>): string {
+  const keys = Object.keys(obj).sort();
+  const out: Record<string, any> = {};
+  for (const k of keys) out[k] = obj[k];
+  return JSON.stringify(out);
+}
 
-const TABS: { id: InspectorTab; label: string; icon: React.ReactNode }[] = [
-  { id: 'deployments', label: 'Deployments', icon: <RotateCcw size={13} /> },
-  { id: 'variables', label: 'Variables', icon: <KeyRound size={13} /> },
-  { id: 'metrics', label: 'Metrics', icon: <Zap size={13} /> },
-  { id: 'settings', label: 'Settings', icon: <SettingsIcon size={13} /> },
-];
-
-const BTN_PRIMARY =
-  'btn-primary btn-sheen flex h-8 shrink-0 items-center gap-1.5 rounded-[10px] px-3 text-[12px] font-semibold text-white disabled:cursor-not-allowed disabled:opacity-40';
-const BTN_GHOST =
-  'flex h-8 shrink-0 items-center gap-1.5 rounded-[10px] border border-ink-700 px-3 text-[12px] text-ink-300 transition-colors duration-150 hover:border-ink-600 hover:bg-ink-800 hover:text-ink-100 disabled:cursor-not-allowed disabled:opacity-40';
-const BTN_SMALL =
-  'flex h-7 items-center gap-1.5 rounded-lg border border-ink-700 bg-ink-900 px-2.5 text-[11px] text-ink-300 transition-colors duration-150 hover:border-ink-600 hover:text-ink-100 disabled:opacity-50';
-const FIELD =
-  'h-9 w-full rounded-lg border border-ink-700 bg-ink-800 px-2.5 text-[12px] text-ink-100 placeholder-ink-500 transition-colors duration-150 focus:border-brand-400';
-const FIELD_MONO = `${FIELD} font-mono text-[11px]`;
-const LABEL = 'mb-1.5 block text-[12px] font-medium text-ink-400';
-
-function StatusBadge({ status, small }: { status?: string; small?: boolean }) {
-  const st = statusStyle(status);
-  return (
-    <span
-      className={`inline-flex items-center gap-1.5 rounded-lg font-medium ${st.bg} ${st.text} ${
-        small ? 'px-2 py-0.5 text-[11px]' : 'px-2.5 py-1 text-[12px]'
-      }`}
-    >
-      <span className={`h-1.5 w-1.5 rounded-full ${st.dot}`} />
-      {st.label}
-    </span>
-  );
+async function copySafe(text: string, toast: ReturnType<typeof useToast>, label = 'Copied') {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast.ok(label);
+  } catch {
+    toast.err('Clipboard unavailable in this browser context');
+  }
 }
 
 export default function Inspector({
   serviceId,
   environmentId,
-  envName,
   tab,
   onTabChange,
   onClose,
   onOpenLogs,
-  onChanged,
-}: Props) {
+  onMutated,
+  onDeleted,
+  onCloned,
+}: {
+  serviceId: string;
+  environmentId: string;
+  tab: InspectorTab;
+  onTabChange: (t: InspectorTab) => void;
+  onClose: () => void;
+  onOpenLogs: (deploymentId: string | null, mode: 'build' | 'runtime') => void;
+  onMutated: () => void;
+  onDeleted: () => void;
+  onCloned?: (newServiceId: string) => void;
+}) {
+  const toast = useToast();
   const [detail, setDetail] = useState<ServiceDetail | null>(null);
+  const [loadErr, setLoadErr] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
-  const [notice, setNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const tabsRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const activeBtn = tabsRef.current?.querySelector<HTMLButtonElement>('[data-active="true"]');
+    activeBtn?.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+  }, [tab, serviceId]);
 
   const load = useCallback(async () => {
     try {
-      const d = await api<ServiceDetail>(`/services/${serviceId}?environmentId=${environmentId}`);
+      const d = await api<ServiceDetail>(
+        `/services/${serviceId}?environmentId=${encodeURIComponent(environmentId)}`
+      );
       setDetail(d);
-    } catch (err: any) {
-      /* keep last known detail */
+      setLoadErr('');
+    } catch (e: any) {
+      setLoadErr(e.message || 'Failed to load service');
     }
   }, [serviceId, environmentId]);
 
   useEffect(() => {
     setDetail(null);
-    setNotice(null);
+    setLoadErr('');
     void load();
-    const t = setInterval(load, 2500);
-    return () => clearInterval(t);
   }, [load]);
 
-  useEffect(() => {
-    if (!notice) return;
-    const t = setTimeout(() => setNotice(null), 4000);
-    return () => clearTimeout(t);
-  }, [notice]);
+  useVisibilityPolling(load, 3000, true);
 
-  const act = async (label: string, fn: () => Promise<any>) => {
-    setBusy(label);
-    setNotice(null);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  const act = async (name: string, fn: () => Promise<any>, okMsg?: string) => {
+    setBusy(name);
     try {
       await fn();
+      if (okMsg) toast.ok(okMsg);
       await load();
-      onChanged();
-    } catch (err: any) {
-      setNotice({ kind: 'err', text: err.message });
-      // Refresh in case the service disappeared.
-      void load();
+      onMutated();
+    } catch (e: any) {
+      toast.err(e.message || 'Action failed');
     } finally {
       setBusy(null);
     }
   };
 
-  const deploy = () => act('deploy', () => api(`/services/${serviceId}/deploy`, { method: 'POST', body: { environmentId } }));
-  const stop = () => act('stop', () => api(`/services/${serviceId}/stop`, { method: 'POST', body: { environmentId } }));
-  const restart = () =>
-    act('restart', () => api(`/services/${serviceId}/restart`, { method: 'POST', body: { environmentId } }));
+  const latestDep = detail?.deployments?.[0] || null;
+  const inProgressDep = detail?.deployments?.find((d) =>
+    ['queued', 'building', 'deploying'].includes(d.status)
+  );
+  const status = inProgressDep?.status || detail?.activeDeployment?.status || latestDep?.status || 'idle';
+  const st = statusStyle(status);
+  const hasAnyLogs = Boolean(latestDep || detail?.activeDeployment);
 
-  if (!detail) {
-    return (
-      <div className="animate-slide-in-right fixed right-0 top-0 z-30 flex h-full w-full max-w-[640px] flex-col border-l border-ink-700 bg-ink-900 shadow-[-24px_0_60px_rgba(5,3,12,0.6)]">
-        <div className="flex items-center justify-between px-4 py-5 sm:px-6">
-          <div className="flex items-center gap-3">
-            <div className="skeleton h-10 w-10 rounded-[10px]" />
-            <div className="skeleton h-5 w-36 rounded" />
-          </div>
-          <button onClick={onClose} className="rounded-md p-1.5 text-ink-400 hover:bg-ink-800 hover:text-ink-100">
-            <X size={17} />
-          </button>
-        </div>
-        <div className="flex flex-1 items-center justify-center text-[12px] text-ink-400">Loading service…</div>
-      </div>
-    );
-  }
-
-  const status = detail.activeDeployment?.status || detail.deployments[0]?.status || 'idle';
-  const isActive = Boolean(detail.activeDeployment);
-  const Icon = detail.check_type === 'tcp' ? Database : detail.source_type === 'repo' ? Zap : Globe;
+  const tabs: Array<{ id: InspectorTab; label: string; icon: any }> = [
+    { id: 'deployments', label: 'Deployments', icon: History },
+    { id: 'variables', label: 'Variables', icon: KeyRound },
+    { id: 'metrics', label: 'Metrics', icon: Activity },
+    { id: 'terminal', label: 'Shell', icon: Terminal },
+    { id: 'settings', label: 'Settings', icon: Settings },
+  ];
 
   return (
-    <aside className="animate-slide-in-right fixed right-0 top-0 z-30 flex h-full w-full max-w-[640px] flex-col border-l border-ink-700 bg-ink-900 shadow-[-24px_0_60px_rgba(5,3,12,0.6)]">
+    <aside
+      role="dialog"
+      aria-label={detail ? `Service inspector: ${detail.name}` : 'Service inspector'}
+      className="animate-sheet-up md:animate-slide-in-right fixed inset-x-0 bottom-0 z-50 flex max-h-[90dvh] w-full flex-col rounded-t-[28px] border-t border-white/15 bg-[#0d0d10]/95 shadow-[0_-24px_70px_rgba(0,0,0,0.8)] backdrop-blur-2xl md:inset-x-auto md:right-0 md:top-0 md:h-full md:max-h-none md:w-[600px] md:rounded-none md:border-l md:border-t-0 md:border-ink-700 md:shadow-[-28px_0_70px_rgba(0,0,0,0.72)] lg:w-[640px]"
+    >
+      {/* iOS Bottom Sheet Grab Handle (phone only) */}
+      <div className="flex justify-center pt-2.5 md:hidden">
+        <span className="h-1 w-10 rounded-full bg-white/25" />
+      </div>
       {/* Header */}
-      <div className="px-4 pt-4 sm:px-6 sm:pt-5">
+      <div className="shrink-0 border-b border-ink-700 px-4 pt-2.5 sm:px-5 md:pt-4">
         <div className="flex items-start justify-between gap-3">
           <div className="flex min-w-0 items-center gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] border border-ink-700 bg-ink-850 text-brand-300">
-              <Icon size={19} />
-            </div>
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] border border-ink-700 bg-ink-850 text-brand-300">
+              {detail?.check_type === 'tcp' ? (
+                <Database className="h-5 w-5" />
+              ) : detail?.source_type === 'repo' ? (
+                <GitBranch className="h-5 w-5" />
+              ) : (
+                <Box className="h-5 w-5" />
+              )}
+            </span>
             <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <h2 className="truncate font-display text-[19px] font-semibold leading-7 tracking-[-0.015em] text-ink-100 sm:text-[22px]">
-                  {detail.name}
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="truncate font-display text-[19px] font-semibold leading-tight tracking-[-0.015em] text-ink-100">
+                  {detail?.name || 'Loading…'}
                 </h2>
-                <StatusBadge status={status} small />
+                {detail && (
+                  <span
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10.5px] font-medium ${st.bg} ${st.text} ${st.border}`}
+                  >
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${st.dot} ${
+                        ['building', 'deploying', 'queued'].includes(status) ? 'animate-breathe' : ''
+                      }`}
+                    />
+                    {st.label}
+                  </span>
+                )}
               </div>
-              <div className="mt-0.5 truncate text-[12px] text-ink-400">
-                {detail.source_type === 'repo' ? detail.repo_url : detail.image}
-              </div>
+              <p className="mt-0.5 truncate font-mono text-[11px] text-ink-500">
+                {detail ? (detail.source_type === 'repo' ? detail.repo_url : detail.image) : ''}
+              </p>
             </div>
           </div>
           <button
             onClick={onClose}
-            className="rounded-md p-1.5 text-ink-400 transition-colors duration-150 hover:bg-ink-800 hover:text-ink-100"
+            aria-label="Close inspector"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] text-ink-400 hover:bg-ink-800 hover:text-ink-100"
           >
-            <X size={17} />
+            <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="mt-4 flex flex-wrap items-center gap-2">
-          <button onClick={deploy} disabled={busy !== null} className={BTN_PRIMARY}>
-            <Play size={12} /> {busy === 'deploy' ? 'Deploying…' : detail.lastGoodImage ? 'Redeploy' : 'Deploy'}
-          </button>
-          <button onClick={restart} disabled={busy !== null || !detail.lastGoodImage} className={BTN_GHOST}>
-            <RotateCcw size={12} /> {busy === 'restart' ? 'Restarting…' : 'Restart'}
-          </button>
-          <button
-            onClick={stop}
-            disabled={busy !== null || !isActive}
-            className={`${BTN_GHOST} hover:border-err-400/50 hover:bg-err-950 hover:text-err-300`}
-          >
-            <Square size={11} /> {busy === 'stop' ? 'Stopping…' : 'Stop'}
-          </button>
-          {detail.activeDeployment && (
+        {/* Action bar */}
+        {detail && (
+          <div className="mt-3.5 flex flex-wrap items-center gap-1.5">
             <button
-              onClick={() => onOpenLogs(detail.activeDeployment!.id, true, `${detail.name} · live logs`)}
-              className={BTN_GHOST}
+              disabled={busy !== null}
+              onClick={() =>
+                void act(
+                  'redeploy',
+                  async () => {
+                    const dep = await api<{ id: string }>(`/services/${serviceId}/deploy`, {
+                      method: 'POST',
+                      body: { environmentId },
+                    });
+                    onOpenLogs(dep.id, 'build');
+                  },
+                  'Deployment queued'
+                )
+              }
+              className="btn-primary btn-sheen inline-flex h-8 items-center gap-1.5 rounded-[9px] px-3 text-[12px] font-semibold text-ink-950 disabled:opacity-45"
             >
-              <Terminal size={12} /> Logs
+              {busy === 'redeploy' ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Play className="h-3.5 w-3.5" />
+              )}
+              Redeploy
             </button>
-          )}
-        </div>
 
-        {notice && (
-          <div
-            className={`animate-pop-in mt-3 rounded-lg border px-3 py-2 text-[12px] ${
-              notice.kind === 'ok'
-                ? 'border-ok-400/25 bg-ok-950 text-ok-300'
-                : 'border-err-400/30 bg-err-950 text-err-300'
-            }`}
-          >
-            {notice.text}
+            {inProgressDep && (
+              <button
+                disabled={busy !== null}
+                onClick={() =>
+                  void act(
+                    'cancel',
+                    () => api(`/deployments/${inProgressDep.id}/cancel`, { method: 'POST' }),
+                    'Deployment cancelled'
+                  )
+                }
+                className="inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-err-400/35 bg-err-950 px-2.5 text-[12px] font-medium text-err-300 hover:bg-err-400/15 disabled:opacity-50"
+              >
+                <Ban className="h-3.5 w-3.5" /> Cancel
+              </button>
+            )}
+
+            <button
+              disabled={busy !== null || !detail.activeDeployment}
+              onClick={() =>
+                void act(
+                  'restart',
+                  () => api(`/services/${serviceId}/restart`, { method: 'POST', body: { environmentId } }),
+                  'Container restarted'
+                )
+              }
+              className="inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-ink-700 bg-ink-850 px-2.5 text-[12px] text-ink-200 hover:bg-ink-800 disabled:opacity-40"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${busy === 'restart' ? 'animate-spin' : ''}`} />
+              Restart
+            </button>
+
+            <button
+              disabled={busy !== null || !detail.activeDeployment}
+              onClick={() =>
+                void act(
+                  'stop',
+                  () => api(`/services/${serviceId}/stop`, { method: 'POST', body: { environmentId } }),
+                  'Service stopped'
+                )
+              }
+              className="inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-ink-700 bg-ink-850 px-2.5 text-[12px] text-ink-200 hover:bg-ink-800 disabled:opacity-40"
+            >
+              <Square className="h-3 w-3" /> Stop
+            </button>
+
+            {hasAnyLogs && (
+              <button
+                onClick={() =>
+                  onOpenLogs(
+                    latestDep?.id || detail.activeDeployment?.id || null,
+                    detail.activeDeployment ? 'runtime' : 'build'
+                  )
+                }
+                className="inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-ink-700 bg-ink-850 px-2.5 text-[12px] text-ink-200 hover:bg-ink-800"
+              >
+                <Terminal className="h-3.5 w-3.5 text-info-300" /> Logs
+              </button>
+            )}
           </div>
         )}
-      </div>
 
-      {/* Tabs */}
-      <div className="mt-3 flex gap-3 overflow-x-auto border-b border-ink-700 px-3 sm:gap-7 sm:px-6">
-        {TABS.map((t) => (
-          <button
-            key={t.id}
-            onClick={() => onTabChange(t.id)}
-            data-active={tab === t.id}
-            className={`tab-underline relative flex shrink-0 items-center gap-1.5 whitespace-nowrap pb-3 pt-2 text-[12px] transition-colors duration-150 sm:text-[13px] ${
-              tab === t.id ? 'font-medium text-ink-100' : 'text-ink-400 hover:text-ink-200'
-            }`}
-          >
-            <span className={tab === t.id ? 'text-brand-400' : 'text-ink-500'}>{t.icon}</span>
-            {t.label}
-          </button>
-        ))}
-      </div>
-
-      <div className="flex-1 overflow-y-auto">
-        <div key={tab} className="animate-fade-in">
-        {tab === 'deployments' && (
-          <DeploymentsTab
-            detail={detail}
-            busy={busy}
-            onOpenLogs={onOpenLogs}
-            onRollback={(dep) =>
-              act('rollback', () => api(`/services/${serviceId}/rollback`, { method: 'POST', body: { deploymentId: dep.id } }))
-            }
-            onDelete={(dep) => {
-              if (!confirm(`Delete deployment ${dep.id.slice(0, 8)}? Its logs will be removed too.`)) return;
-              void act('delete', () => api(`/deployments/${dep.id}`, { method: 'DELETE' }));
-            }}
-          />
-        )}
-        {tab === 'variables' && (
-          <VariablesTab
-            serviceId={serviceId}
-            environmentId={environmentId}
-            envName={envName}
-            onNotice={setNotice}
-          />
-        )}
-        {tab === 'metrics' && <MetricsTab serviceId={serviceId} environmentId={environmentId} />}
-        {tab === 'settings' && (
-          <SettingsTab
-            detail={detail}
-            envName={envName}
-            busy={busy}
-            onChanged={async () => {
-              await load();
-              onChanged();
-            }}
-            onDeleted={() => {
-              onClose();
-              onChanged();
-            }}
-            onNotice={setNotice}
-          />
-        )}
-        </div>
-      </div>
-    </aside>
-  );
-}
-
-/* ---------------------------------- Deployments ---------------------------------- */
-
-function DeploymentsTab({
-  detail,
-  busy,
-  onOpenLogs,
-  onRollback,
-  onDelete,
-}: {
-  detail: ServiceDetail;
-  busy: string | null;
-  onOpenLogs: (deploymentId: string, isActive: boolean, title: string) => void;
-  onRollback: (dep: Deployment) => void;
-  onDelete: (dep: Deployment) => void;
-}) {
-  const [selected, setSelected] = useState<string | null>(null);
-
-  if (detail.deployments.length === 0) {
-    return (
-      <div className="px-6 py-12 text-center text-[12px] text-ink-400">
-        No deployments yet. Click <span className="text-ink-200">Deploy</span> to build and run this service.
-      </div>
-    );
-  }
-
-  const dep = detail.deployments.find((d) => d.id === selected) || detail.deployments[0];
-
-  return (
-    <div className="flex h-full min-h-0 flex-col sm:flex-row">
-      {/* Rail: the deployment list, newest first */}
-      <div className="shrink-0 border-b border-ink-800 sm:w-[190px] sm:border-b-0 sm:border-r">
-        <div className="px-3 pb-1.5 pt-3 font-mono text-[10px] font-medium uppercase tracking-[0.08em] text-ink-500">
-          Deployments
-        </div>
-        <div className="max-h-[168px] overflow-y-auto sm:max-h-none">
-          {detail.deployments.map((d) => {
-            const active = d.status === 'active';
-            const isSel = d.id === dep.id;
-            const st = statusStyle(d.status);
+        {/* Tabs */}
+        <div
+          ref={tabsRef}
+          className="mt-3 flex gap-4 overflow-x-auto [scrollbar-width:none] sm:gap-5 [&::-webkit-scrollbar]:hidden"
+        >
+          {tabs.map((t) => {
+            const Icon = t.icon;
+            const active = tab === t.id;
             return (
               <button
-                key={d.id}
-                onClick={() => setSelected(d.id)}
-                className={`flex w-full items-center gap-2 border-l-2 px-3 py-2 text-left transition-colors duration-150 ${
-                  isSel
-                    ? 'border-brand-400 bg-ink-800'
-                    : 'border-transparent hover:bg-ink-800/50'
+                key={t.id}
+                data-active={active}
+                onClick={() => onTabChange(t.id)}
+                className={`tab-underline relative flex shrink-0 items-center gap-1.5 pb-2.5 pt-1 text-[12.5px] font-medium transition ${
+                  active ? 'text-ink-100' : 'text-ink-400 hover:text-ink-200'
                 }`}
               >
-                <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${st.dot} ${active ? 'status-pulse' : ''}`} />
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate font-mono text-[11px] text-ink-200">{d.id.slice(0, 8)}</span>
-                  <span className={`block truncate text-[10px] ${st.text}`}>
-                    {st.label} · {timeAgo(d.created_at)}
-                  </span>
-                </span>
+                <Icon className={`h-3.5 w-3.5 ${active ? 'text-brand-300' : 'text-ink-500'}`} />
+                {t.label}
               </button>
             );
           })}
         </div>
       </div>
 
-      {/* Detail pane for the selected deployment */}
-      <div key={dep.id} className="animate-fade-in min-w-0 flex-1 space-y-3 p-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <StatusBadge status={dep.status} small />
-            <span className="font-mono text-[11px] text-ink-500">{dep.id.slice(0, 8)}</span>
+      {/* Body */}
+      <div className="flex-1 overflow-y-auto p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:p-5">
+        {loadErr && !detail ? (
+          <div className="rounded-[12px] border border-err-400/30 bg-err-950 p-4 text-[13px] text-err-300">
+            <div>{loadErr}</div>
+            <button
+              onClick={() => void load()}
+              className="mt-3 rounded-[8px] border border-err-400/30 px-3 py-1.5 text-[12px] hover:bg-err-400/15"
+            >
+              Retry
+            </button>
           </div>
-          <span className="text-[12px] text-ink-400">{timeAgo(dep.created_at)}</span>
-        </div>
-
-        {dep.error && (
-          <div className="flex items-start gap-2 rounded-md border border-err-400/25 bg-err-950 px-2.5 py-2 text-[11px] text-err-300">
-            <AlertTriangle size={12} className="mt-0.5 shrink-0" />
-            <span className="line-clamp-4 break-words">{dep.error}</span>
+        ) : !detail ? (
+          <div className="space-y-3">
+            <div className="skeleton h-20 rounded-[12px]" />
+            <div className="skeleton h-40 rounded-[12px]" />
+          </div>
+        ) : (
+          <div key={tab} className="animate-fade-in">
+            {tab === 'deployments' && (
+              <DeploymentsTab
+                detail={detail}
+                environmentId={environmentId}
+                onOpenLogs={onOpenLogs}
+                onReload={async () => {
+                  await load();
+                  onMutated();
+                }}
+              />
+            )}
+            {tab === 'variables' && (
+              <VariablesTab serviceId={serviceId} environmentId={environmentId} />
+            )}
+            {tab === 'metrics' && (
+              <MetricsTab
+                serviceId={serviceId}
+                environmentId={environmentId}
+                configuredCpu={detail.cpu_limit ? Number(detail.cpu_limit) : null}
+                configuredMemMb={detail.memory_limit || null}
+              />
+            )}
+            {tab === 'terminal' && (
+              <TerminalTab
+                serviceId={serviceId}
+                environmentId={environmentId}
+                running={Boolean(detail.activeDeployment)}
+              />
+            )}
+            {tab === 'settings' && (
+              <SettingsTab
+                detail={detail}
+                environmentId={environmentId}
+                onSaved={async () => {
+                  await load();
+                  onMutated();
+                }}
+                onDeleted={onDeleted}
+                onCloned={onCloned}
+              />
+            )}
           </div>
         )}
-
-        <div className="space-y-1 rounded-[10px] border border-ink-800 bg-ink-900 px-3 py-2.5">
-          {dep.image_tag && (
-            <div className="flex gap-2 text-[11px]">
-              <span className="w-16 shrink-0 text-ink-500">Image</span>
-              <span className="min-w-0 flex-1 truncate font-mono text-ink-300">{dep.image_tag}</span>
-            </div>
-          )}
-          {(dep.commit_message || dep.commit_sha) && (
-            <div className="flex gap-2 text-[11px]">
-              <span className="w-16 shrink-0 text-ink-500">Commit</span>
-              <span className="min-w-0 flex-1 truncate text-ink-300">
-                {dep.commit_sha && <span className="font-mono text-brand-300">{dep.commit_sha.slice(0, 7)}</span>}{' '}
-                {dep.commit_message}
-              </span>
-            </div>
-          )}
-          {dep.container_name && (
-            <div className="flex gap-2 text-[11px]">
-              <span className="w-16 shrink-0 text-ink-500">Container</span>
-              <span className="min-w-0 flex-1 truncate font-mono text-ink-400">{dep.container_name}</span>
-            </div>
-          )}
-          {dep.started_at && (
-            <div className="flex gap-2 text-[11px]">
-              <span className="w-16 shrink-0 text-ink-500">Started</span>
-              <span className="min-w-0 flex-1 truncate text-ink-400">{new Date(dep.started_at).toLocaleString()}</span>
-            </div>
-          )}
-          {dep.finished_at && (
-            <div className="flex gap-2 text-[11px]">
-              <span className="w-16 shrink-0 text-ink-500">Finished</span>
-              <span className="min-w-0 flex-1 truncate text-ink-400">{new Date(dep.finished_at).toLocaleString()}</span>
-            </div>
-          )}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            onClick={() => onOpenLogs(dep.id, dep.status === 'active', `${detail.name} · deployment ${dep.id.slice(0, 8)}`)}
-            className={BTN_SMALL}
-          >
-            <Terminal size={11} /> Logs
-          </button>
-          {Boolean(dep.image_tag) && dep.status !== 'active' && dep.status !== 'rolled_back' && (
-            <button
-              onClick={() => onRollback(dep)}
-              disabled={busy === 'rollback'}
-              className={`${BTN_SMALL} hover:border-brand-400/50 hover:text-brand-300`}
-            >
-              <RotateCcw size={11} /> Rollback
-            </button>
-          )}
-          {dep.status === 'rolled_back' && (
-            <span className="text-[11px] text-brand-300/80">superseded by rollback</span>
-          )}
-          {dep.status !== 'active' && (
-            <button
-              onClick={() => onDelete(dep)}
-              disabled={busy !== null}
-              className={`${BTN_SMALL} ml-auto hover:border-err-400/50 hover:bg-err-950 hover:text-err-300`}
-              title="Delete this deployment"
-            >
-              <Trash2 size={11} /> Delete
-            </button>
-          )}
-        </div>
-
-        <button
-          onClick={() => onOpenLogs(dep.id, dep.status === 'active', `${detail.name} · logs`)}
-          className="w-full rounded-[10px] border border-dashed border-ink-700 px-3 py-2 text-left text-[11px] text-ink-500 transition-colors duration-150 hover:border-ink-600 hover:text-ink-300"
-        >
-          Open build + runtime logs for this deployment →
-        </button>
       </div>
+    </aside>
+  );
+}
+
+/* ==================== DEPLOYMENTS TAB ==================== */
+function DeploymentsTab({
+  detail,
+  environmentId,
+  onOpenLogs,
+  onReload,
+}: {
+  detail: ServiceDetail;
+  environmentId: string;
+  onOpenLogs: (deploymentId: string | null, mode: 'build' | 'runtime') => void;
+  onReload: () => Promise<void>;
+}) {
+  const toast = useToast();
+  const [selectedId, setSelectedId] = useState<string | null>(detail.deployments[0]?.id || null);
+  const [search, setSearch] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<Deployment | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!selectedId && detail.deployments[0]) setSelectedId(detail.deployments[0].id);
+    if (selectedId && !detail.deployments.some((d) => d.id === selectedId)) {
+      setSelectedId(detail.deployments[0]?.id || null);
+    }
+  }, [detail.deployments, selectedId]);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return detail.deployments.filter(
+      (d) =>
+        !q ||
+        `${d.id} ${d.status} ${d.commit_message || ''} ${d.image_tag || ''}`.toLowerCase().includes(q)
+    );
+  }, [detail.deployments, search]);
+
+  const selected = detail.deployments.find((d) => d.id === selectedId) || filtered[0] || null;
+
+  const rollback = async (dep: Deployment) => {
+    setBusy(true);
+    try {
+      const next = await api<{ id: string }>(`/services/${detail.id}/rollback`, {
+        method: 'POST',
+        body: { deploymentId: dep.id },
+      });
+      toast.ok(`Rolling back to ${dep.id.slice(0, 8)}…`);
+      onOpenLogs(next.id, 'build');
+      await onReload();
+    } catch (e: any) {
+      toast.err(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const cancel = async (dep: Deployment) => {
+    setBusy(true);
+    try {
+      await api(`/deployments/${dep.id}/cancel`, { method: 'POST' });
+      toast.ok('Deployment cancelled');
+      await onReload();
+    } catch (e: any) {
+      toast.err(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const remove = async () => {
+    if (!deleteTarget) return;
+    setBusy(true);
+    try {
+      await api(`/deployments/${deleteTarget.id}`, { method: 'DELETE' });
+      toast.ok('Deployment deleted');
+      setDeleteTarget(null);
+      await onReload();
+    } catch (e: any) {
+      toast.err(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (detail.deployments.length === 0) {
+    return (
+      <div className="rounded-[12px] border border-dashed border-ink-700 bg-ink-850/40 p-8 text-center">
+        <History className="mx-auto h-7 w-7 text-ink-500" />
+        <p className="mt-2.5 text-[13.5px] font-medium text-ink-200">No deployments yet</p>
+        <p className="mt-1 text-[12px] text-ink-500">Click Redeploy above to trigger your first build.</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="grid grid-cols-1 gap-4 sm:grid-cols-[210px_1fr]">
+      {/* Left rail */}
+      <div className="space-y-2">
+        <div className="relative">
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3 w-3 -translate-y-1/2 text-ink-500" />
+          <input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Filter history…"
+            className="h-8 w-full rounded-[8px] border border-ink-700 bg-ink-900 pl-7 pr-2 text-[11.5px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+          />
+        </div>
+        <div className="max-h-[420px] space-y-1 overflow-y-auto pr-0.5">
+          {filtered.map((d) => {
+            const st = statusStyle(d.status);
+            const active = selected?.id === d.id;
+            const dur = formatDuration(d.started_at, d.finished_at);
+            return (
+              <button
+                key={d.id}
+                onClick={() => setSelectedId(d.id)}
+                className={`relative w-full rounded-[9px] border px-3 py-2 text-left transition ${
+                  active
+                    ? 'border-brand-400/45 bg-brand-50/40'
+                    : 'border-ink-700/70 bg-ink-850 hover:bg-ink-800'
+                }`}
+              >
+                {active && (
+                  <span className="absolute left-0 top-2 bottom-2 w-[3px] rounded-r bg-brand-400" />
+                )}
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="flex items-center gap-1.5">
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${st.dot} ${
+                        ['building', 'deploying', 'queued'].includes(d.status) ? 'animate-breathe' : ''
+                      }`}
+                    />
+                    <span className="font-mono text-[11.5px] font-medium text-ink-100">
+                      {d.id.slice(0, 8)}
+                    </span>
+                  </span>
+                  <span className="text-[10px] text-ink-500 tabular-nums">{dur || timeAgo(d.created_at)}</span>
+                </div>
+                <div className={`mt-0.5 truncate text-[11px] ${st.text}`}>
+                  {st.label} · {timeAgo(d.created_at)}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Right detail pane */}
+      {selected && (
+        <div className="rounded-[12px] border border-ink-700 bg-ink-850 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium ${statusStyle(selected.status).bg} ${statusStyle(selected.status).text} ${statusStyle(selected.status).border}`}
+              >
+                {statusStyle(selected.status).label}
+              </span>
+              <span className="font-mono text-[11.5px] text-ink-400">{selected.id.slice(0, 12)}</span>
+            </div>
+            <span className="text-[11px] text-ink-500 tabular-nums">
+              {formatDuration(selected.started_at, selected.finished_at) || '—'}
+            </span>
+          </div>
+
+          {selected.error && (
+            <div className="mt-3 rounded-[9px] border border-err-400/30 bg-err-950 p-2.5 font-mono text-[11px] leading-relaxed text-err-300 break-words">
+              {selected.error}
+            </div>
+          )}
+
+          <dl className="mt-3.5 space-y-2 text-[12px]">
+            {[
+              ['Image', selected.image_tag || '—'],
+              ['Commit', selected.commit_sha ? `${selected.commit_sha.slice(0, 7)} ${selected.commit_message || ''}` : '—'],
+              ['Container', selected.container_name || '—'],
+              ['Created', timeAgo(selected.created_at)],
+              ['Started', selected.started_at ? new Date(selected.started_at).toLocaleString() : '—'],
+              ['Finished', selected.finished_at ? new Date(selected.finished_at).toLocaleString() : '—'],
+            ].map(([k, v]) => (
+              <div key={k} className="grid grid-cols-[80px_1fr] gap-2 border-t border-ink-700/50 pt-2">
+                <dt className="text-ink-500">{k}</dt>
+                <dd className="break-all font-mono text-[11.5px] text-ink-200">{v}</dd>
+              </div>
+            ))}
+          </dl>
+
+          <div className="mt-4 flex flex-wrap gap-2 border-t border-ink-700 pt-3.5">
+            <button
+              onClick={() => onOpenLogs(selected.id, 'build')}
+              className="btn-primary inline-flex h-8 items-center gap-1.5 rounded-[9px] px-3 text-[12px] font-semibold text-ink-950"
+            >
+              <Terminal className="h-3.5 w-3.5" /> Build logs
+            </button>
+            {selected.status === 'active' && (
+              <button
+                onClick={() => onOpenLogs(selected.id, 'runtime')}
+                className="inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-ink-700 bg-ink-800 px-3 text-[12px] text-ink-200 hover:bg-ink-750"
+              >
+                <Activity className="h-3.5 w-3.5 text-ok-400" /> Runtime logs
+              </button>
+            )}
+            {['queued', 'building', 'deploying'].includes(selected.status) && (
+              <button
+                disabled={busy}
+                onClick={() => void cancel(selected)}
+                className="inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-err-400/35 bg-err-950 px-3 text-[12px] text-err-300 hover:bg-err-400/15 disabled:opacity-40"
+              >
+                <Ban className="h-3.5 w-3.5" /> Cancel
+              </button>
+            )}
+            {selected.status !== 'active' && selected.image_tag && (
+              <button
+                disabled={busy}
+                onClick={() => void rollback(selected)}
+                className="inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-brand-400/40 bg-brand-50 px-3 text-[12px] text-brand-300 hover:bg-brand-100 disabled:opacity-40"
+              >
+                <RotateCcw className="h-3.5 w-3.5" /> Rollback here
+              </button>
+            )}
+            {selected.status !== 'active' && (
+              <button
+                disabled={busy}
+                onClick={() => setDeleteTarget(selected)}
+                className="ml-auto inline-flex h-8 items-center gap-1 rounded-[8px] border border-ink-700 bg-ink-800 px-2.5 text-[12px] text-ink-400 hover:border-err-400/40 hover:text-err-300"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+          <div className="hidden">{environmentId}</div>
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={deleteTarget !== null}
+        title={`Delete deployment ${deleteTarget?.id.slice(0, 8)}?`}
+        description="Removes this deployment record and its container if still present."
+        confirmLabel="Delete"
+        danger
+        busy={busy}
+        onConfirm={() => void remove()}
+        onCancel={() => setDeleteTarget(null)}
+      />
     </div>
   );
 }
 
-/* ---------------------------------- Variables ---------------------------------- */
-
+/* ==================== VARIABLES TAB ==================== */
 interface VarRow {
+  uid: number;
   key: string;
   value: string;
 }
 
-function rowsFrom(obj: Record<string, string>): VarRow[] {
-  return Object.entries(obj || {}).map(([key, value]) => ({ key, value }));
-}
+function VariablesTab({ serviceId, environmentId }: { serviceId: string; environmentId: string }) {
+  const toast = useToast();
+  const nextUid = useRef(1);
+  const makeRows = (map: Record<string, string>): VarRow[] =>
+    Object.entries(map).map(([key, value]) => ({ uid: nextUid.current++, key, value }));
+  const mapFromRows = (list: VarRow[]): Record<string, string> => {
+    const out: Record<string, string> = {};
+    for (const r of list) {
+      const k = r.key.trim();
+      if (k) out[k] = r.value;
+    }
+    return out;
+  };
 
-function rowsToObj(rows: VarRow[]): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const r of rows) {
-    const k = r.key.trim();
-    if (k) out[k] = r.value;
-  }
-  return out;
-}
-
-function VariablesTab({
-  serviceId,
-  environmentId,
-  envName,
-  onNotice,
-}: {
-  serviceId: string;
-  environmentId: string;
-  envName: string;
-  onNotice: (n: { kind: 'ok' | 'err'; text: string }) => void;
-}) {
-  const [data, setData] = useState<any>(null);
-  const [mode, setMode] = useState<'kv' | 'raw'>('kv');
+  const [mode, setMode] = useState<'kv' | 'raw' | 'resolved'>('kv');
   const [rows, setRows] = useState<VarRow[]>([]);
-  const [raw, setRaw] = useState('');
   const [sharedRows, setSharedRows] = useState<VarRow[]>([]);
-  const [showShared, setShowShared] = useState(false);
-  const [showResolved, setShowResolved] = useState(true);
-  const [saving, setSaving] = useState<string | null>(null);
-  // Values are hidden by default — one reveal toggle per row, plus one for the
-  // resolved view and one for the raw .env editor.
+  const [raw, setRaw] = useState('');
+  const [resolved, setResolved] = useState<Record<string, string>>({});
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [suggestions, setSuggestions] = useState<string[]>([]);
+  const [baseline, setBaseline] = useState('{}');
+  const [sharedBaseline, setSharedBaseline] = useState('{}');
   const [reveal, setReveal] = useState<Record<number, boolean>>({});
   const [revealShared, setRevealShared] = useState<Record<number, boolean>>({});
-  const [revealResolved, setRevealResolved] = useState(false);
-  const [revealRaw, setRevealRaw] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
 
   const load = useCallback(async () => {
+    setLoading(true);
     try {
-      const d = await api(`/services/${serviceId}/variables?environmentId=${environmentId}`);
-      setData(d);
-      setRows(rowsFrom(d.variables));
-      setRaw(serializeEnvFile(d.variables));
-      setSharedRows(rowsFrom(d.shared));
-    } catch (err: any) {
-      onNotice({ kind: 'err', text: err.message });
+      const res = await api<any>(
+        `/services/${serviceId}/variables?environmentId=${encodeURIComponent(environmentId)}`
+      );
+      const vRows = makeRows(res.variables || {});
+      const sRows = makeRows(res.shared || {});
+      setRows(vRows);
+      setSharedRows(sRows);
+      setRaw(serializeEnvFile(res.variables || {}));
+      setResolved(res.resolved || {});
+      setErrors(res.errors || {});
+      setSuggestions(res.suggestions || []);
+      setBaseline(stableStringify(res.variables || {}));
+      setSharedBaseline(stableStringify(res.shared || {}));
+    } catch (e: any) {
+      toast.err(e.message || 'Failed to load variables');
+    } finally {
+      setLoading(false);
     }
-  }, [serviceId, environmentId, onNotice]);
+  }, [serviceId, environmentId, toast]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
-  if (!data) return <div className="p-6 text-[12px] text-ink-400">Loading variables…</div>;
-
-  const saved = data.variables as Record<string, string>;
-  const dirty =
-    mode === 'kv'
-      ? JSON.stringify(rowsToObj(rows)) !== JSON.stringify(saved)
-      : JSON.stringify(parseEnvFile(raw)) !== JSON.stringify(saved);
-
-  async function saveService() {
-    setSaving('service');
-    try {
-      if (mode === 'kv') {
-        await api(`/services/${serviceId}/variables`, {
-          method: 'PUT',
-          body: { environmentId, variables: rowsToObj(rows) },
-        });
-      } else {
-        await api(`/services/${serviceId}/variables`, { method: 'PUT', body: { environmentId, raw } });
-      }
-      await load();
-      onNotice({ kind: 'ok', text: 'Service variables saved.' });
-    } catch (err: any) {
-      onNotice({ kind: 'err', text: err.message });
-    } finally {
-      setSaving(null);
+  const switchMode = (next: 'kv' | 'raw' | 'resolved') => {
+    if (mode === 'raw' && next === 'kv') {
+      setRows(makeRows(parseEnvFile(raw)));
+    } else if (mode === 'kv' && next === 'raw') {
+      setRaw(serializeEnvFile(mapFromRows(rows)));
     }
-  }
+    setMode(next);
+  };
 
-  async function saveShared() {
-    setSaving('shared');
+  const currentMap = mode === 'raw' ? parseEnvFile(raw) : mapFromRows(rows);
+  const dirty = stableStringify(currentMap) !== baseline;
+  const sharedDirty = stableStringify(mapFromRows(sharedRows)) !== sharedBaseline;
+
+  const saveServiceVars = async () => {
+    setSaving(true);
+    try {
+      const payload = mode === 'raw' ? { environmentId, raw } : { environmentId, variables: mapFromRows(rows) };
+      await api(`/services/${serviceId}/variables`, { method: 'PUT', body: payload });
+      toast.ok('Variables saved — redeploy to apply');
+      await load();
+    } catch (e: any) {
+      toast.err(e.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const saveSharedVars = async () => {
+    setSaving(true);
     try {
       await api(`/environments/${environmentId}/shared-variables`, {
         method: 'PUT',
-        body: { variables: rowsToObj(sharedRows) },
+        body: { variables: mapFromRows(sharedRows) },
       });
+      toast.ok('Shared variables saved');
       await load();
-      onNotice({ kind: 'ok', text: 'Shared variables saved.' });
-    } catch (err: any) {
-      onNotice({ kind: 'err', text: err.message });
+    } catch (e: any) {
+      toast.err(e.message);
     } finally {
-      setSaving(null);
+      setSaving(false);
     }
-  }
+  };
 
-  const resolvedKeys = Object.keys(data.resolved || {});
-  const specialKeys = Object.keys(data.specials || {});
+  if (loading) return <div className="skeleton h-60 rounded-[12px]" />;
 
   return (
-    <div className="space-y-3 p-4">
-      <section className="rounded-[10px] border border-ink-800 bg-ink-850 p-4">
-        <div className="mb-3 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 text-[13px] font-semibold text-ink-100">
-            <KeyRound size={14} className="text-brand-300" /> Service variables
-          </div>
-          <div className="flex rounded-md border border-ink-700 bg-ink-900 p-0.5 text-[11px]">
+    <div className="space-y-5">
+      {/* Mode switcher + Import/Export */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex rounded-[9px] border border-ink-700 bg-ink-950 p-0.5 text-[11.5px]">
+          {(
+            [
+              ['kv', 'Key / Value'],
+              ['raw', 'Raw .env'],
+              ['resolved', 'Resolved'],
+            ] as const
+          ).map(([id, label]) => (
             <button
-              onClick={() => setMode('kv')}
-              className={`rounded px-2.5 py-1 transition-colors ${
-                mode === 'kv' ? 'bg-ink-700 text-ink-100' : 'text-ink-400 hover:text-ink-100'
+              key={id}
+              onClick={() => switchMode(id)}
+              className={`rounded-[7px] px-2.5 py-1 font-medium transition ${
+                mode === id ? 'bg-ink-100 text-ink-950 font-semibold' : 'text-ink-400 hover:text-ink-100'
               }`}
             >
-              Key / value
+              {label}
             </button>
-            <button
-              onClick={() => {
-                if (mode === 'kv') {
-                  setRaw(serializeEnvFile(rowsToObj(rows)));
-                } else {
-                  setRows(rowsFrom(parseEnvFile(raw)));
-                }
-                setMode(mode === 'kv' ? 'raw' : 'kv');
-              }}
-              className={`rounded px-2.5 py-1 transition-colors ${
-                mode === 'raw' ? 'bg-ink-700 text-ink-100' : 'text-ink-400 hover:text-ink-100'
-              }`}
-            >
-              Raw .env
-            </button>
-          </div>
+          ))}
         </div>
 
-        {mode === 'kv' ? (
-          <div className="space-y-2">
-            {rows.length === 0 && (
-              <div className="rounded-md border border-dashed border-ink-700 px-3 py-4 text-center text-[12px] text-ink-500">
-                No variables. Use <span className="font-mono text-ink-300">$&#123;&#123;Service.VAR&#125;&#125;</span> to
-                reference other services.
-              </div>
-            )}
-            {rows.map((r, i) => {
-              const err = data.errors?.[r.key.trim()];
-              return (
-                <div key={i}>
-                  <div className="flex items-center gap-1.5">
-                    <input
-                      value={r.key}
-                      onChange={(e) => setRows(rows.map((x, j) => (j === i ? { ...x, key: e.target.value } : x)))}
-                      placeholder="KEY"
-                      className="h-8 w-2/5 rounded-md border border-ink-700 bg-ink-800 px-2 font-mono text-[11px] uppercase text-ink-100 placeholder-ink-500 transition-colors focus:border-brand-400"
-                    />
-                    <input
-                      value={r.value}
-                      type={reveal[i] ? 'text' : 'password'}
-                      autoComplete="off"
-                      spellCheck={false}
-                      onChange={(e) => setRows(rows.map((x, j) => (j === i ? { ...x, value: e.target.value } : x)))}
-                      placeholder="value"
-                      className="h-8 flex-1 rounded-md border border-ink-700 bg-ink-800 px-2 font-mono text-[11px] text-ink-100 placeholder-ink-500 transition-colors focus:border-brand-400"
-                    />
-                    <button
-                      onClick={() => setReveal((s) => ({ ...s, [i]: !s[i] }))}
-                      className="rounded-md p-1.5 text-ink-500 transition-colors hover:bg-ink-800 hover:text-ink-200"
-                      title={reveal[i] ? 'Hide value' : 'Show value'}
-                    >
-                      {reveal[i] ? <EyeOff size={13} /> : <Eye size={13} />}
-                    </button>
-                    <button
-                      onClick={() => setRows(rows.filter((_, j) => j !== i))}
-                      className="rounded-md p-1.5 text-ink-500 transition-colors hover:bg-err-950 hover:text-err-300"
-                      title="Remove variable"
-                    >
-                      <Trash2 size={13} />
-                    </button>
-                  </div>
-                  {err && <div className="mt-1 pl-0.5 text-[11px] text-warn-300">⚠ {err}</div>}
-                </div>
-              );
-            })}
-            <div className="flex items-center gap-2 pt-1">
-              <button onClick={() => setRows([...rows, { key: '', value: '' }])} className={BTN_SMALL}>
-                <Plus size={11} /> Add variable
-              </button>
-              <button
-                onClick={saveService}
-                disabled={saving !== null || !dirty}
-                className={`${BTN_PRIMARY} ml-auto h-7 px-2.5 text-[11px]`}
-              >
-                <Save size={11} /> {saving === 'service' ? 'Saving…' : 'Save'}
-              </button>
-            </div>
-          </div>
-        ) : (
-          <div>
-            <textarea
-              value={
-                revealRaw
-                  ? raw
-                  : raw.replace(
-                      /^([^=#\n]+)=(.+)$/gm,
-                      (_m, k, v) => `${k}=${'•'.repeat(Math.min(Math.max(String(v).length, 4), 16))}`
-                    )
-              }
-              onFocus={() => setRevealRaw(true)}
-              onChange={(e) => setRaw(e.target.value)}
-              spellCheck={false}
-              rows={9}
-              placeholder={'DATABASE_URL=postgres://...\nAPI_KEY=${{shared.API_KEY}}\nNODE_ENV=production'}
-              className="w-full resize-y rounded-md border border-ink-700 bg-ink-800 p-3 font-mono text-[11px] leading-relaxed text-ink-100 placeholder-ink-600 transition-colors focus:border-brand-400"
+        <div className="flex items-center gap-1.5">
+          <label
+            title="Import .env file"
+            className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-[8px] border border-ink-700 bg-ink-850 px-2.5 text-[11.5px] text-ink-300 hover:bg-ink-800"
+          >
+            <Upload className="h-3 w-3" /> Import
+            <input
+              type="file"
+              accept=".env,text/plain"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (!f) return;
+                f.text().then((text) => {
+                  const parsed = parseEnvFile(text);
+                  setRaw(serializeEnvFile(parsed));
+                  setRows(makeRows(parsed));
+                  toast.info(`Loaded ${Object.keys(parsed).length} variables — click Save`);
+                });
+                e.target.value = '';
+              }}
             />
-            <div className="mt-2 flex items-center justify-between gap-2">
-              <button
-                onClick={() => setRevealRaw((s) => !s)}
-                className="flex items-center gap-1 rounded-md border border-ink-700 px-2 py-1 text-[10px] text-ink-300 transition-colors hover:bg-ink-800"
-              >
-                {revealRaw ? <EyeOff size={11} /> : <Eye size={11} />}
-                {revealRaw ? 'Hide values' : 'Show values'}
-              </button>
-              <button
-                onClick={saveService}
-                disabled={saving !== null || !dirty}
-                className={`${BTN_PRIMARY} h-7 px-2.5 text-[11px]`}
-              >
-                <Save size={11} /> {saving === 'service' ? 'Saving…' : 'Save .env'}
-              </button>
-            </div>
-          </div>
-        )}
-        <p className="mt-3 text-[11px] leading-4 text-ink-500">
-          Values are encrypted at rest (AES-256-GCM). Reference other services with{' '}
-          <code className="rounded bg-ink-800 px-1 font-mono text-[10px] text-ink-300">$&#123;&#123;name.VAR&#125;&#125;</code>{' '}
-          and shared variables with{' '}
-          <code className="rounded bg-ink-800 px-1 font-mono text-[10px] text-ink-300">$&#123;&#123;shared.VAR&#125;&#125;</code>.
-        </p>
-      </section>
+          </label>
+          <button
+            type="button"
+            onClick={() => {
+              const text = serializeEnvFile(currentMap);
+              const blob = new Blob([text], { type: 'text/plain' });
+              const a = document.createElement('a');
+              a.href = URL.createObjectURL(blob);
+              a.download = `service-${serviceId.slice(0, 6)}.env`;
+              a.click();
+            }}
+            className="inline-flex h-8 items-center gap-1 rounded-[8px] border border-ink-700 bg-ink-850 px-2.5 text-[11.5px] text-ink-300 hover:bg-ink-800"
+          >
+            <Download className="h-3 w-3" /> Export
+          </button>
+        </div>
+      </div>
 
-      <section className="rounded-[10px] border border-ink-800 bg-ink-850">
-        <button
-          onClick={() => setShowShared((s) => !s)}
-          className="flex w-full items-center justify-between px-4 py-3 text-[13px] font-semibold text-ink-100"
-        >
-          <span className="flex items-center gap-2">
-            <Globe size={14} className="text-info-300" /> Shared variables
-            <span className="text-[11px] font-normal text-ink-500">environment: {envName}</span>
+      {/* Reference chips */}
+      {suggestions.length > 0 && mode !== 'resolved' && (
+        <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
+          <span className="text-ink-500">Insert ref:</span>
+          {suggestions.slice(0, 8).map((ref) => (
+            <button
+              key={ref}
+              type="button"
+              onClick={() => void copySafe(`\${{${ref}}}`, toast, `Copied \${{${ref}}}`)}
+              className="rounded-[5px] border border-ink-700 bg-ink-850 px-1.5 py-0.5 font-mono text-brand-300 hover:border-brand-400/50"
+            >
+              {`\${{${ref}}}`}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {mode === 'kv' && (
+        <div className="space-y-2">
+          {rows.map((r) => {
+            const shown = Boolean(reveal[r.uid]);
+            const rowErr = r.key && errors[r.key];
+            return (
+              <div key={r.uid} className="space-y-1">
+                <div className="grid grid-cols-[1fr_1fr_auto] gap-2">
+                  <input
+                    value={r.key}
+                    onChange={(e) =>
+                      setRows((prev) => prev.map((x) => (x.uid === r.uid ? { ...x, key: e.target.value } : x)))
+                    }
+                    placeholder="KEY_NAME"
+                    className="h-9 rounded-[8px] border border-ink-700 bg-ink-850 px-2.5 font-mono text-[12px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+                  />
+                  <div className="relative">
+                    <input
+                      type={shown ? 'text' : 'password'}
+                      value={r.value}
+                      onChange={(e) =>
+                        setRows((prev) => prev.map((x) => (x.uid === r.uid ? { ...x, value: e.target.value } : x)))
+                      }
+                      placeholder="value"
+                      className="h-9 w-full rounded-[8px] border border-ink-700 bg-ink-850 pl-2.5 pr-14 font-mono text-[12px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+                    />
+                    <div className="absolute right-1.5 top-1/2 flex -translate-y-1/2 gap-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setReveal((p) => ({ ...p, [r.uid]: !shown }))}
+                        aria-label={shown ? 'Hide value' : 'Reveal value'}
+                        className="rounded p-1 text-ink-500 hover:text-ink-200"
+                      >
+                        {shown ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void copySafe(r.value, toast, `Copied ${r.key}`)}
+                        aria-label="Copy value"
+                        className="rounded p-1 text-ink-500 hover:text-ink-200"
+                      >
+                        <Copy className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRows((prev) => prev.filter((x) => x.uid !== r.uid));
+                      setReveal((p) => {
+                        const copy = { ...p };
+                        delete copy[r.uid];
+                        return copy;
+                      });
+                    }}
+                    aria-label="Remove variable"
+                    className="flex h-9 w-9 items-center justify-center rounded-[8px] border border-ink-700 bg-ink-850 text-ink-500 hover:border-err-400/40 hover:text-err-300"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                {rowErr && <p className="text-[11px] text-warn-300">{rowErr}</p>}
+              </div>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => setRows((prev) => [...prev, { uid: nextUid.current++, key: '', value: '' }])}
+            className="inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-dashed border-ink-700 px-3 text-[12px] text-ink-300 hover:border-brand-400/50 hover:text-ink-100"
+          >
+            <Plus className="h-3.5 w-3.5" /> Add variable
+          </button>
+        </div>
+      )}
+
+      {mode === 'raw' && (
+        <textarea
+          value={raw}
+          onChange={(e) => setRaw(e.target.value)}
+          rows={12}
+          placeholder={'FOO=bar\nDATABASE_URL=${{postgres.DATABASE_URL}}'}
+          className="w-full rounded-[10px] border border-ink-700 bg-ink-950 p-3 font-mono text-[12px] leading-relaxed text-ink-100 placeholder-ink-500 focus:border-brand-400"
+        />
+      )}
+
+      {mode === 'resolved' && (
+        <div className="space-y-1.5 rounded-[12px] border border-ink-700 bg-ink-850 p-3">
+          {Object.entries(resolved).length === 0 ? (
+            <p className="py-4 text-center text-[12px] text-ink-500">No resolved variables.</p>
+          ) : (
+            Object.entries(resolved)
+              .sort(([a], [b]) => a.localeCompare(b))
+              .map(([k, v]) => (
+                <div
+                  key={k}
+                  className="grid grid-cols-[1fr_1.4fr_auto] items-center gap-2 border-b border-ink-700/50 py-1.5 font-mono text-[11.5px] last:border-0"
+                >
+                  <span className="truncate text-brand-300">{k}</span>
+                  <span className="truncate text-ink-200">{v}</span>
+                  <button
+                    onClick={() => void copySafe(v, toast, `Copied ${k}`)}
+                    className="rounded p-1 text-ink-500 hover:text-ink-200"
+                  >
+                    <Copy className="h-3 w-3" />
+                  </button>
+                </div>
+              ))
+          )}
+        </div>
+      )}
+
+      {mode !== 'resolved' && (
+        <div className="sticky bottom-0 flex items-center justify-between rounded-[11px] border border-ink-700 bg-ink-900/95 px-3.5 py-2.5 backdrop-blur">
+          <span className={`text-[11.5px] ${dirty ? 'text-warn-300' : 'text-ink-500'}`}>
+            {dirty ? 'Unsaved service variables' : 'Up to date'}
           </span>
-          {showShared ? <ChevronUp size={15} className="text-ink-400" /> : <ChevronDown size={15} className="text-ink-400" />}
-        </button>
-        {showShared && (
-          <div className="space-y-2 border-t border-ink-800 p-4">
-            {sharedRows.length === 0 && <div className="text-[12px] text-ink-500">No shared variables yet.</div>}
-            {sharedRows.map((r, i) => (
-              <div key={i} className="flex items-center gap-1.5">
+          <button
+            disabled={saving || !dirty}
+            onClick={() => void saveServiceVars()}
+            className="btn-primary inline-flex h-8 items-center gap-1.5 rounded-[9px] px-3.5 text-[12px] font-semibold text-ink-950 disabled:opacity-40"
+          >
+            {dirty ? <Save className="h-3.5 w-3.5" /> : <Check className="h-3.5 w-3.5" />}
+            Save variables
+          </button>
+        </div>
+      )}
+
+      {/* Shared variables section */}
+      <div className="border-t border-ink-700 pt-5">
+        <div className="mb-2.5 flex items-center justify-between">
+          <div>
+            <h3 className="text-[13px] font-semibold text-ink-100">Shared environment variables</h3>
+            <p className="text-[11px] text-ink-500">Available to every service via {'${{shared.KEY}}'}</p>
+          </div>
+          <button
+            disabled={saving || !sharedDirty}
+            onClick={() => void saveSharedVars()}
+            className="inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-ink-700 bg-ink-800 px-3 text-[11.5px] font-medium text-ink-100 hover:bg-ink-750 disabled:opacity-40"
+          >
+            <Save className="h-3 w-3" /> Save shared
+          </button>
+        </div>
+        <div className="space-y-2">
+          {sharedRows.map((r) => {
+            const shown = Boolean(revealShared[r.uid]);
+            return (
+              <div key={r.uid} className="grid grid-cols-[1fr_1fr_auto] gap-2">
                 <input
                   value={r.key}
-                  onChange={(e) => setSharedRows(sharedRows.map((x, j) => (j === i ? { ...x, key: e.target.value } : x)))}
-                  placeholder="KEY"
-                  className="h-8 w-2/5 rounded-md border border-ink-700 bg-ink-800 px-2 font-mono text-[11px] uppercase text-ink-100 placeholder-ink-500 transition-colors focus:border-brand-400"
+                  onChange={(e) =>
+                    setSharedRows((prev) => prev.map((x) => (x.uid === r.uid ? { ...x, key: e.target.value } : x)))
+                  }
+                  placeholder="SHARED_KEY"
+                  className="h-8 rounded-[8px] border border-ink-700 bg-ink-850 px-2.5 font-mono text-[11.5px] text-ink-100 focus:border-brand-400"
                 />
-                <input
-                  value={r.value}
-                  type={revealShared[i] ? 'text' : 'password'}
-                  autoComplete="off"
-                  spellCheck={false}
-                  onChange={(e) => setSharedRows(sharedRows.map((x, j) => (j === i ? { ...x, value: e.target.value } : x)))}
-                  placeholder="value shared by all services"
-                  className="h-8 flex-1 rounded-md border border-ink-700 bg-ink-800 px-2 font-mono text-[11px] text-ink-100 placeholder-ink-500 transition-colors focus:border-brand-400"
-                />
-                <button
-                  onClick={() => setRevealShared((s) => ({ ...s, [i]: !s[i] }))}
-                  className="rounded-md p-1.5 text-ink-500 transition-colors hover:bg-ink-800 hover:text-ink-200"
-                  title={revealShared[i] ? 'Hide value' : 'Show value'}
-                >
-                  {revealShared[i] ? <EyeOff size={13} /> : <Eye size={13} />}
-                </button>
-                <button
-                  onClick={() => setSharedRows(sharedRows.filter((_, j) => j !== i))}
-                  className="rounded-md p-1.5 text-ink-500 transition-colors hover:bg-err-950 hover:text-err-300"
-                >
-                  <Trash2 size={13} />
-                </button>
-              </div>
-            ))}
-            <div className="flex items-center gap-2 pt-1">
-              <button onClick={() => setSharedRows([...sharedRows, { key: '', value: '' }])} className={BTN_SMALL}>
-                <Plus size={11} /> Add shared
-              </button>
-              <button
-                onClick={saveShared}
-                disabled={saving !== null}
-                className={`${BTN_SMALL} ml-auto`}
-              >
-                <Save size={11} /> {saving === 'shared' ? 'Saving…' : 'Save shared'}
-              </button>
-            </div>
-          </div>
-        )}
-      </section>
-
-      <section className="rounded-[10px] border border-ink-800 bg-ink-850">
-        <button
-          onClick={() => setShowResolved((s) => !s)}
-          className="flex w-full items-center justify-between px-4 py-3 text-[13px] font-semibold text-ink-100"
-        >
-          <span className="flex items-center gap-2">
-            <RefreshCw size={14} className="text-ok-400" /> Resolved at deploy time
-            <span className="rounded-full bg-ink-800 px-1.5 py-0.5 text-[10px] font-medium text-ink-400">
-              {resolvedKeys.length}
-            </span>
-          </span>
-          {showResolved ? <ChevronUp size={15} className="text-ink-400" /> : <ChevronDown size={15} className="text-ink-400" />}
-        </button>
-        {showResolved && (
-          <div className="space-y-1.5 border-t border-ink-800 p-4 font-mono text-[11px]">
-            <div className="mb-2 flex items-center justify-between">
-              <span className="text-[10px] uppercase tracking-wide text-ink-500">Values hidden</span>
-              <button
-                onClick={() => setRevealResolved((s) => !s)}
-                className="flex items-center gap-1 rounded-md border border-ink-700 px-2 py-1 text-[10px] text-ink-300 transition-colors hover:bg-ink-800"
-              >
-                {revealResolved ? <EyeOff size={11} /> : <Eye size={11} />}
-                {revealResolved ? 'Hide values' : 'Show values'}
-              </button>
-            </div>
-            {resolvedKeys.map((k) => {
-              const err = data.errors?.[k];
-              const value = data.resolved[k] || '';
-              return (
-                <div key={k} className="flex gap-3">
-                  <span className="w-2/5 shrink-0 truncate text-brand-300">{k}</span>
-                  <span className={`flex-1 break-all ${err ? 'text-warn-300' : 'text-ink-300'}`}>
-                    {err || (revealResolved ? value : '•'.repeat(Math.min(Math.max(value.length, 4), 16)))}
-                  </span>
+                <div className="relative">
+                  <input
+                    type={shown ? 'text' : 'password'}
+                    value={r.value}
+                    onChange={(e) =>
+                      setSharedRows((prev) => prev.map((x) => (x.uid === r.uid ? { ...x, value: e.target.value } : x)))
+                    }
+                    placeholder="value"
+                    className="h-8 w-full rounded-[8px] border border-ink-700 bg-ink-850 pl-2.5 pr-8 font-mono text-[11.5px] text-ink-100 focus:border-brand-400"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setRevealShared((p) => ({ ...p, [r.uid]: !shown }))}
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-1 text-ink-500 hover:text-ink-200"
+                  >
+                    {shown ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
+                  </button>
                 </div>
-              );
-            })}
-            {specialKeys.length > 0 && (
-              <div className="mt-3 border-t border-ink-800 pt-2.5">
-                <div className="mb-1.5 text-[10px] uppercase tracking-wide text-ink-500">Platform variables</div>
-                {specialKeys.map((k) => (
-                  <div key={k} className="flex gap-3">
-                    <span className="w-2/5 shrink-0 truncate text-ink-400">{k}</span>
-                    <span className="flex-1 break-all text-ink-400">{data.specials[k] || '(empty)'}</span>
-                  </div>
-                ))}
+                <button
+                  type="button"
+                  onClick={() => setSharedRows((prev) => prev.filter((x) => x.uid !== r.uid))}
+                  className="flex h-8 w-8 items-center justify-center rounded-[8px] border border-ink-700 bg-ink-850 text-ink-500 hover:text-err-300"
+                >
+                  <Trash2 className="h-3 w-3" />
+                </button>
               </div>
-            )}
-          </div>
-        )}
-      </section>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => setSharedRows((prev) => [...prev, { uid: nextUid.current++, key: '', value: '' }])}
+            className="inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-dashed border-ink-700 px-3 text-[11.5px] text-ink-400 hover:border-brand-400/50 hover:text-ink-100"
+          >
+            <Plus className="h-3 w-3" /> Add shared variable
+          </button>
+        </div>
+      </div>
     </div>
   );
 }
 
-/* ---------------------------------- Metrics ---------------------------------- */
-
+/* ==================== METRICS TAB ==================== */
 interface MetricSample {
-  running: boolean;
+  ts: number;
   cpu: number;
   memUsed: number;
   memLimit: number;
   netRx: number;
   netTx: number;
-  ts: number;
 }
 
-function MetricsTab({ serviceId, environmentId }: { serviceId: string; environmentId: string }) {
-  const [samples, setSamples] = useState<(MetricSample & { netRxRate: number; netTxRate: number })[]>([]);
-  const [last, setLast] = useState<(MetricSample & { netRxRate: number; netTxRate: number }) | null>(null);
-  const prevRef = useRef<MetricSample | null>(null);
+function MetricsTab({
+  serviceId,
+  environmentId,
+  configuredCpu,
+  configuredMemMb,
+}: {
+  serviceId: string;
+  environmentId: string;
+  configuredCpu: number | null;
+  configuredMemMb: number | null;
+}) {
+  const [range, setRange] = useState<'live' | '15m' | '1h' | '6h' | '24h'>('live');
+  const [samples, setSamples] = useState<MetricSample[]>([]);
+  const [running, setRunning] = useState(true);
+  const [restarts, setRestarts] = useState(0);
+  const [err, setErr] = useState('');
 
-  useEffect(() => {
-    let stopped = false;
-    setSamples([]);
-    setLast(null);
-    prevRef.current = null;
-    const tick = async () => {
-      try {
-        const m = await api<MetricSample>(`/services/${serviceId}/metrics?environmentId=${environmentId}`);
-        if (stopped) return;
-        const prev = prevRef.current;
-        const dt = prev ? Math.max(0.1, (m.ts - prev.ts) / 1000) : 0;
-        const netRxRate = prev && m.netRx >= prev.netRx ? (m.netRx - prev.netRx) / dt : 0;
-        const netTxRate = prev && m.netTx >= prev.netTx ? (m.netTx - prev.netTx) / dt : 0;
-        prevRef.current = m;
-        const s = { ...m, netRxRate, netTxRate };
-        setLast(s);
-        setSamples((prevS) => [...prevS.slice(-59), s]);
-      } catch {
-        /* ignore transient errors */
-      }
-    };
-    void tick();
-    const t = setInterval(tick, 2000);
-    return () => {
-      stopped = true;
-      clearInterval(t);
-    };
+  const pollLive = useCallback(async () => {
+    try {
+      const m = await api<any>(
+        `/services/${serviceId}/metrics?environmentId=${encodeURIComponent(environmentId)}`
+      );
+      setRunning(Boolean(m.running));
+      setRestarts(Number(m.restarts || 0));
+      setErr('');
+      setSamples((prev) => [
+        ...prev.slice(-59),
+        {
+          ts: m.ts || Date.now(),
+          cpu: Number(m.cpu || 0),
+          memUsed: Number(m.memUsed || 0),
+          memLimit: Number(m.memLimit || 0),
+          netRx: Number(m.netRx || 0),
+          netTx: Number(m.netTx || 0),
+        },
+      ]);
+    } catch (e: any) {
+      setErr(e.message || 'Failed to read metrics');
+    }
   }, [serviceId, environmentId]);
 
-  if (!last) return <div className="p-6 text-[12px] text-ink-400">Collecting metrics…</div>;
+  const loadHistory = useCallback(async () => {
+    try {
+      const list = await api<MetricSample[]>(
+        `/services/${serviceId}/metrics/history?environmentId=${encodeURIComponent(environmentId)}&range=${range}`
+      );
+      setSamples(list);
+      setErr('');
+    } catch (e: any) {
+      setErr(e.message || 'Failed to load metric history');
+    }
+  }, [serviceId, environmentId, range]);
 
-  if (!last.running) {
-    return (
-      <div className="p-4">
-        <div className="rounded-[10px] border border-dashed border-ink-700 px-4 py-10 text-center text-[12px] text-ink-400">
-          No running container for this service in this environment.
-          <br />
-          <span className="text-ink-500">Deploy the service to see live CPU, memory and network charts.</span>
-        </div>
-      </div>
-    );
-  }
+  useEffect(() => {
+    setSamples([]);
+    if (range === 'live') void pollLive();
+    else void loadHistory();
+  }, [range, pollLive, loadHistory]);
 
-  const points = samples.map((s) => ({ t: s.ts, v: s.cpu }));
-  const memPts = samples.map((s) => ({ t: s.ts, v: s.memUsed }));
-  const rxPts = samples.map((s) => ({ t: s.ts, v: s.netRxRate }));
-  const txPts = samples.map((s) => ({ t: s.ts, v: s.netTxRate }));
+  useVisibilityPolling(pollLive, 2500, range === 'live');
+  useVisibilityPolling(loadHistory, 30000, range !== 'live');
+
+  const last = samples[samples.length - 1];
+  const memCap = configuredMemMb ? configuredMemMb * 1024 * 1024 : last?.memLimit || 0;
+  const memPct = memCap > 0 && last ? (last.memUsed / memCap) * 100 : null;
+  const cpuPct = configuredCpu && last ? (last.cpu / (configuredCpu * 100)) * 100 : null;
 
   return (
-    <div className="space-y-3 p-3 sm:p-4">
-      <div className="flex items-center justify-between px-1 text-[11px] text-ink-500">
-        <span className="flex items-center gap-1.5">
-          <span className="h-1.5 w-1.5 rounded-full bg-ok-400 status-pulse" /> Live · refreshed every 2s
-        </span>
-        <span>{samples.length} samples</span>
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex rounded-[8px] border border-ink-700 bg-ink-950 p-0.5 text-[11px]">
+          {(['live', '15m', '1h', '6h', '24h'] as const).map((r) => (
+            <button
+              key={r}
+              onClick={() => setRange(r)}
+              className={`rounded-[6px] px-2.5 py-1 font-medium uppercase transition ${
+                range === r ? 'bg-ink-100 text-ink-950 font-semibold' : 'text-ink-400 hover:text-ink-100'
+              }`}
+            >
+              {r}
+            </button>
+          ))}
+        </div>
+        <div className="text-[11px] text-ink-500">
+          {running ? `${samples.length} samples · ${restarts} restarts` : 'Container stopped'}
+        </div>
       </div>
-      <div className="grid grid-cols-1 gap-3 min-[420px]:grid-cols-2">
-        <Sparkline
-          label="CPU"
-          data={points}
-          color="#a78bfa"
-          value={`${(last.cpu || 0).toFixed(2)}%`}
-          format={(v) => `${v.toFixed(0)}%`}
-        />
-        <Sparkline
-          label="Memory"
-          data={memPts}
-          color="#72c09c"
-          value={formatBytes(last.memUsed)}
-          sub={last.memLimit ? `limit ${formatBytes(last.memLimit)}` : undefined}
-          format={(v) => formatBytes(v)}
-        />
-        <Sparkline
-          label="Network in"
-          data={rxPts}
-          color="#5e8eed"
-          value={`${formatBytes(last.netRxRate)}/s`}
-          sub={`total ${formatBytes(last.netRx)}`}
-          format={(v) => `${formatBytes(v)}/s`}
-        />
-        <Sparkline
-          label="Network out"
-          data={txPts}
-          color="#bf93ec"
-          value={`${formatBytes(last.netTxRate)}/s`}
-          sub={`total ${formatBytes(last.netTx)}`}
-          format={(v) => `${formatBytes(v)}/s`}
-        />
-      </div>
-      <div className="rounded-[10px] border border-ink-800 bg-ink-850 px-3.5 py-2.5 text-[11px] text-ink-500">
-        Live samples from the Docker stats API every 2 seconds (last {samples.length} samples kept in this view).
-      </div>
+
+      {err && (
+        <div className="rounded-[10px] border border-err-400/30 bg-err-950 px-3 py-2 text-[12px] text-err-300">
+          {err}
+        </div>
+      )}
+
+      {samples.length === 0 && !err ? (
+        <div className="rounded-[12px] border border-dashed border-ink-700 py-10 text-center text-[12.5px] text-ink-500">
+          {range === 'live'
+            ? 'Collecting live container stats…'
+            : 'No historical samples stored for this range yet (collector runs every 30s).'}
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-3">
+          <Sparkline
+            label="CPU Usage"
+            color="#ffffff"
+            values={samples.map((s) => s.cpu)}
+            valueText={`${(last?.cpu || 0).toFixed(2)}%`}
+            subText={configuredCpu ? `limit ${configuredCpu} vCPU` : 'no limit'}
+            formatPoint={(v) => `${v.toFixed(2)}%`}
+            limitPercent={cpuPct}
+          />
+          <Sparkline
+            label="Memory Working Set"
+            color="#d4d4dc"
+            values={samples.map((s) => s.memUsed)}
+            valueText={formatBytes(last?.memUsed)}
+            subText={memCap > 0 ? `of ${formatBytes(memCap)}` : ''}
+            formatPoint={(v) => formatBytes(v)}
+            limitPercent={memPct}
+          />
+          <div className="grid grid-cols-1 gap-3 min-[420px]:grid-cols-2">
+            <Sparkline
+              label="Network RX"
+              color="#a6a6b2"
+              height={68}
+              values={samples.map((s) => s.netRx)}
+              valueText={formatBytes(last?.netRx)}
+              formatPoint={(v) => formatBytes(v)}
+            />
+            <Sparkline
+              label="Network TX"
+              color="#787885"
+              height={68}
+              values={samples.map((s) => s.netTx)}
+              valueText={formatBytes(last?.netTx)}
+              formatPoint={(v) => formatBytes(v)}
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }
 
-/* ---------------------------------- Settings ---------------------------------- */
-
+/* ==================== SETTINGS TAB ==================== */
 function SettingsTab({
   detail,
-  envName,
-  busy,
-  onChanged,
+  environmentId,
+  onSaved,
   onDeleted,
-  onNotice,
+  onCloned,
 }: {
   detail: ServiceDetail;
-  envName: string;
-  busy: string | null;
-  onChanged: () => Promise<void> | void;
+  environmentId: string;
+  onSaved: () => Promise<void>;
   onDeleted: () => void;
-  onNotice: (n: { kind: 'ok' | 'err'; text: string }) => void;
+  onCloned?: (newId: string) => void;
 }) {
-  const [form, setForm] = useState({
-    name: detail.name,
-    repoUrl: detail.repo_url || '',
-    branch: detail.branch || 'main',
-    dockerfilePath: detail.dockerfile_path || '',
-    image: detail.image || '',
-    startCommand: detail.start_command || '',
-    buildCommand: detail.build_command || '',
-    port: detail.port ? String(detail.port) : '',
-    healthcheckPath: detail.healthcheck_path || '/',
-    checkType: detail.check_type || 'http',
-    cpuLimit: detail.cpu_limit !== null && detail.cpu_limit !== undefined ? String(detail.cpu_limit) : '',
-    memoryLimit: detail.memory_limit ? String(detail.memory_limit) : '',
-    publicNetworking: detail.public_networking,
-    autoDeploy: detail.auto_deploy,
+  const toast = useToast();
+  const makeForm = (d: ServiceDetail) => ({
+    name: d.name,
+    repoUrl: d.repo_url || '',
+    branch: d.branch || 'main',
+    dockerfilePath: d.dockerfile_path || '',
+    image: d.image || '',
+    buildCommand: d.build_command || '',
+    startCommand: d.start_command || '',
+    port: d.port ? String(d.port) : '',
+    healthcheckPath: d.healthcheck_path || '/',
+    checkType: d.check_type || 'http',
+    restartPolicy: d.restart_policy || 'unless-stopped',
+    cpuLimit: d.cpu_limit ? String(d.cpu_limit) : '',
+    memoryLimit: d.memory_limit ? String(d.memory_limit) : '',
+    publicNetworking: Boolean(d.public_networking),
+    autoDeploy: Boolean(d.auto_deploy),
+    gitUsername: d.git_username || '',
+    registryServer: d.registry_server || '',
+    registryUsername: d.registry_username || '',
   });
+
+  const [form, setForm] = useState(() => makeForm(detail));
+  const [baseline, setBaseline] = useState(() => stableStringify(makeForm(detail)));
   const [saving, setSaving] = useState(false);
-  const [webhookSecret, setWebhookSecret] = useState('');
-  const [clearSecret, setClearSecret] = useState(false);
-  const [newHost, setNewHost] = useState('');
+
+  // Domains & Cloudflare auto-sync
+  const [newDomain, setNewDomain] = useState('');
+  const [domainBusy, setDomainBusy] = useState<string | null>(null);
+  const [verifyState, setVerifyState] = useState<Record<string, { status: string; label: string }>>({});
+  const [openDnsId, setOpenDnsId] = useState<string | null>(null);
+  const [cfStatus, setCfStatus] = useState<{
+    configured: boolean;
+    hasApiToken: boolean;
+    tunnelId: string | null;
+    cnameTarget: string | null;
+    originUrl: string;
+    missing: string[];
+  } | null>(null);
+
+  // Volumes
   const [volName, setVolName] = useState('data');
   const [volPath, setVolPath] = useState('/data');
+  const [volBusy, setVolBusy] = useState(false);
+  const [deleteVolId, setDeleteVolId] = useState<string | null>(null);
 
-  const set = (k: keyof typeof form, v: any) => setForm((f) => ({ ...f, [k]: v }));
-  const baseline = useRef(JSON.stringify(form));
+  // Webhook
+  const [webhookSecret, setWebhookSecret] = useState('');
+  const [clearSecret, setClearSecret] = useState(false);
+  const [generatedSecret, setGeneratedSecret] = useState('');
+  const [deliveries, setDeliveries] = useState<any[]>([]);
+
+  // Git & Docker Registry credentials
+  const [gitToken, setGitToken] = useState('');
+  const [clearGitToken, setClearGitToken] = useState(false);
+  const [registryPassword, setRegistryPassword] = useState('');
+  const [clearRegistryPassword, setClearRegistryPassword] = useState(false);
+  const [showCreds, setShowCreds] = useState(false);
+
+  // Delete / clone service
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+
   useEffect(() => {
-    const initial = {
-      name: detail.name,
-      repoUrl: detail.repo_url || '',
-      branch: detail.branch || 'main',
-      dockerfilePath: detail.dockerfile_path || '',
-      image: detail.image || '',
-      startCommand: detail.start_command || '',
-      buildCommand: detail.build_command || '',
-      port: detail.port ? String(detail.port) : '',
-      healthcheckPath: detail.healthcheck_path || '/',
-      checkType: detail.check_type || 'http',
-      cpuLimit: detail.cpu_limit !== null && detail.cpu_limit !== undefined ? String(detail.cpu_limit) : '',
-      memoryLimit: detail.memory_limit ? String(detail.memory_limit) : '',
-      publicNetworking: detail.public_networking,
-      autoDeploy: detail.auto_deploy,
-    };
-    if (JSON.stringify(form) === baseline.current) {
-      setForm(initial);
-      baseline.current = JSON.stringify(initial);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [detail]);
-  const dirty = JSON.stringify(form) !== baseline.current;
+    const f = makeForm(detail);
+    setForm(f);
+    setBaseline(stableStringify(f));
+  }, [detail.id, detail.name, detail.updated_at]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  async function save() {
+  useEffect(() => {
+    api<any>('/cloudflare/status').then(setCfStatus).catch(() => {});
+    if (detail.source_type !== 'repo') return;
+    api<any[]>(`/services/${detail.id}/webhook/deliveries`)
+      .then(setDeliveries)
+      .catch(() => {});
+  }, [detail.id, detail.source_type]);
+
+  const dirty =
+    stableStringify(form) !== baseline ||
+    Boolean(webhookSecret) ||
+    clearSecret ||
+    Boolean(gitToken) ||
+    clearGitToken ||
+    Boolean(registryPassword) ||
+    clearRegistryPassword;
+
+  const save = async () => {
     setSaving(true);
     try {
-      await api(`/services/${detail.id}`, {
-        method: 'PATCH',
-        body: {
-          name: form.name,
-          repoUrl: detail.source_type === 'repo' ? form.repoUrl : undefined,
-          branch: form.branch,
-          dockerfilePath: form.dockerfilePath,
-          image: detail.source_type === 'image' ? form.image : undefined,
-          startCommand: form.startCommand,
-          buildCommand: form.buildCommand,
-          port: form.port ? Number(form.port) : null,
-          healthcheckPath: form.healthcheckPath || '/',
-          checkType: form.checkType,
-          cpuLimit: form.cpuLimit ? Number(form.cpuLimit) : null,
-          memoryLimit: form.memoryLimit ? Number(form.memoryLimit) : null,
-          publicNetworking: form.publicNetworking,
-          autoDeploy: form.autoDeploy,
-          ...(webhookSecret
-            ? { webhookSecret }
-            : clearSecret
-              ? { webhookSecret: null }
-              : {}),
-        },
-      });
+      const body: Record<string, any> = {
+        ...form,
+        port: form.port ? Number(form.port) : null,
+        cpuLimit: form.cpuLimit ? Number(form.cpuLimit) : null,
+        memoryLimit: form.memoryLimit ? Number(form.memoryLimit) : null,
+      };
+      if (clearSecret) body.webhookSecret = '';
+      else if (webhookSecret) body.webhookSecret = webhookSecret;
+      if (clearGitToken) body.gitToken = '';
+      else if (gitToken) body.gitToken = gitToken;
+      if (clearRegistryPassword) body.registryPassword = '';
+      else if (registryPassword) body.registryPassword = registryPassword;
+
+      await api(`/services/${detail.id}`, { method: 'PATCH', body });
       setWebhookSecret('');
       setClearSecret(false);
-      baseline.current = JSON.stringify(form);
-      await onChanged();
-      onNotice({ kind: 'ok', text: 'Settings saved. Redeploy to apply.' });
-    } catch (err: any) {
-      onNotice({ kind: 'err', text: err.message });
+      setGitToken('');
+      setClearGitToken(false);
+      setRegistryPassword('');
+      setClearRegistryPassword(false);
+      toast.ok('Settings saved — redeploy to apply runtime changes');
+      await onSaved();
+    } catch (e: any) {
+      toast.err(e.message);
     } finally {
       setSaving(false);
     }
-  }
+  };
 
-  async function addDomain() {
-    if (!newHost.trim()) return;
+  const addDomain = async () => {
+    const host = newDomain.trim().toLowerCase();
+    if (!host) return;
+    setDomainBusy('add');
     try {
-      await api(`/services/${detail.id}/domains`, {
+      const res = await api<any>(`/services/${detail.id}/domains`, {
         method: 'POST',
-        body: { environmentId: detail.environmentId, host: newHost.trim() },
+        body: { environmentId, host },
       });
-      setNewHost('');
-      await onChanged();
-      onNotice({ kind: 'ok', text: 'Domain added. Redeploy to apply routing.' });
-    } catch (err: any) {
-      onNotice({ kind: 'err', text: err.message });
+      setNewDomain('');
+      if (res?.cloudflareSync?.ok) {
+        toast.ok(`Added ${host} & synced Cloudflare Tunnel + DNS CNAME`);
+      } else if (res?.cloudflareSync && !res.cloudflareSync.ok) {
+        toast.err(`Added ${host}, but Cloudflare sync failed: ${res.cloudflareSync.error}`);
+      } else {
+        toast.ok(`Added domain ${host} — redeploy to activate Traefik route`);
+      }
+      await onSaved();
+    } catch (e: any) {
+      toast.err(e.message);
+    } finally {
+      setDomainBusy(null);
     }
-  }
+  };
 
-  async function removeDomain(id: string) {
+  const syncDomainCf = async (domainId: string, host: string) => {
+    setDomainBusy(`cf:${domainId}`);
     try {
-      await api(`/domains/${id}`, { method: 'DELETE' });
-      await onChanged();
-    } catch (err: any) {
-      onNotice({ kind: 'err', text: err.message });
+      await api(`/domains/${domainId}/sync-cloudflare`, { method: 'POST' });
+      toast.ok(`Synced ${host} to Cloudflare Tunnel + DNS`);
+      await onSaved();
+    } catch (e: any) {
+      toast.err(e.message || 'Cloudflare sync failed');
+    } finally {
+      setDomainBusy(null);
     }
-  }
+  };
 
-  async function addVolume() {
+  const verifyDomain = async (domainId: string) => {
+    setDomainBusy(domainId);
+    try {
+      const res = await api<any>(`/domains/${domainId}/verify`, { method: 'POST' });
+      setVerifyState((p) => ({
+        ...p,
+        [domainId]: {
+          status: res.status,
+          label:
+            res.status === 'verified'
+              ? `Live (${res.http?.protocol} ${res.http?.status})`
+              : res.status === 'dns_ok_unreachable'
+                ? 'DNS OK · unreachable'
+                : 'DNS not found',
+        },
+      }));
+    } catch (e: any) {
+      toast.err(e.message);
+    } finally {
+      setDomainBusy(null);
+    }
+  };
+
+  const addVolume = async () => {
     if (!volPath.trim().startsWith('/')) {
-      onNotice({ kind: 'err', text: 'Mount path must be absolute (e.g. /data)' });
+      toast.err('Mount path must start with /');
       return;
     }
+    setVolBusy(true);
     try {
       await api(`/services/${detail.id}/volumes`, {
         method: 'POST',
-        body: { environmentId: detail.environmentId, name: volName || 'data', mountPath: volPath },
+        body: { environmentId, name: volName.trim() || 'data', mountPath: volPath.trim() },
       });
-      await onChanged();
-      onNotice({ kind: 'ok', text: 'Volume attached. Redeploy to mount it.' });
-    } catch (err: any) {
-      onNotice({ kind: 'err', text: err.message });
+      setVolName('');
+      setVolPath('');
+      toast.ok('Volume attached — redeploy to mount it');
+      await onSaved();
+    } catch (e: any) {
+      toast.err(e.message);
+    } finally {
+      setVolBusy(false);
     }
-  }
+  };
 
-  async function removeVolume(id: string) {
-    if (!confirm('Remove this volume? Its data will be deleted on the next deploy.')) return;
+  const deleteVolume = async () => {
+    if (!deleteVolId) return;
     try {
-      await api(`/volumes/${id}`, { method: 'DELETE' });
-      await onChanged();
-    } catch (err: any) {
-      onNotice({ kind: 'err', text: err.message });
+      await api(`/volumes/${deleteVolId}`, { method: 'DELETE' });
+      toast.ok('Volume removed');
+      setDeleteVolId(null);
+      await onSaved();
+    } catch (e: any) {
+      toast.err(e.message);
     }
-  }
+  };
 
-  async function deleteService() {
-    if (!confirm(`Delete service "${detail.name}"? All containers and volumes will be removed.`)) return;
+  const rotateWebhook = async () => {
+    try {
+      const res = await api<{ secret: string }>(`/services/${detail.id}/webhook/rotate-secret`, {
+        method: 'POST',
+      });
+      setGeneratedSecret(res.secret);
+      toast.ok('Generated new webhook secret — copy it now');
+      await onSaved();
+    } catch (e: any) {
+      toast.err(e.message);
+    }
+  };
+
+  const testWebhook = async () => {
+    try {
+      await api(`/services/${detail.id}/webhook/test`, { method: 'POST' });
+      toast.ok('Simulated webhook ping recorded');
+      const list = await api<any[]>(`/services/${detail.id}/webhook/deliveries`);
+      setDeliveries(list);
+    } catch (e: any) {
+      toast.err(e.message);
+    }
+  };
+
+  const cloneService = async () => {
+    try {
+      const cloned = await api<{ id: string; name: string }>(`/services/${detail.id}/clone`, {
+        method: 'POST',
+        body: { environmentId },
+      });
+      toast.ok(`Cloned as “${cloned.name}”`);
+      onCloned?.(cloned.id);
+    } catch (e: any) {
+      toast.err(e.message);
+    }
+  };
+
+  const removeService = async () => {
+    setDeleting(true);
     try {
       await api(`/services/${detail.id}`, { method: 'DELETE' });
+      toast.ok(`Deleted “${detail.name}”`);
       onDeleted();
-    } catch (err: any) {
-      onNotice({ kind: 'err', text: err.message });
+    } catch (e: any) {
+      toast.err(e.message);
+    } finally {
+      setDeleting(false);
+      setConfirmDelete(false);
     }
-  }
+  };
 
   const webhookUrl = `${window.location.origin}/api/webhooks/github/${detail.id}`;
 
   return (
-    <div className="space-y-3 p-4">
-      <Section title="General">
-        <div>
-          <label className={LABEL}>Service name</label>
-          <input value={form.name} onChange={(e) => set('name', e.target.value)} className={FIELD_MONO} />
-          <p className="mt-1.5 text-[11px] text-ink-500">
-            Used for internal DNS:{' '}
-            <span className="font-mono text-[10px] text-ink-300">{internalHostname(form.name || detail.name)}</span>
-          </p>
+    <div className="space-y-5 pb-4">
+      {/* General & Source */}
+      <section className="space-y-3 rounded-[12px] border border-ink-700 bg-ink-850 p-4">
+        <div className="flex items-center justify-between">
+          <h3 className="text-[13px] font-semibold text-ink-100">Source &amp; Runtime</h3>
+          <button
+            type="button"
+            onClick={() => void cloneService()}
+            className="inline-flex h-7 items-center gap-1 rounded-[7px] border border-ink-700 bg-ink-800 px-2.5 text-[11px] text-ink-300 hover:text-ink-100"
+          >
+            <Copy className="h-3 w-3" /> Clone service
+          </button>
         </div>
-      </Section>
 
-      <Section title={detail.source_type === 'repo' ? 'Source · Git repository' : 'Source · Docker image'}>
-        {detail.source_type === 'repo' ? (
-          <div className="space-y-3">
-            <div>
-              <label className={LABEL}>Repository URL</label>
-              <input value={form.repoUrl} onChange={(e) => set('repoUrl', e.target.value)} className={FIELD_MONO} />
-            </div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div>
-                <label className={LABEL}>Branch</label>
-                <input value={form.branch} onChange={(e) => set('branch', e.target.value)} className={FIELD_MONO} />
-              </div>
-              <div>
-                <label className={LABEL}>Dockerfile path</label>
-                <input
-                  value={form.dockerfilePath}
-                  onChange={(e) => set('dockerfilePath', e.target.value)}
-                  placeholder="auto (Dockerfile or zero-config)"
-                  className={`${FIELD_MONO} placeholder-ink-500`}
-                />
-              </div>
-            </div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div>
-                <label className={LABEL}>Build command (optional)</label>
-                <input
-                  value={form.buildCommand}
-                  onChange={(e) => set('buildCommand', e.target.value)}
-                  className={FIELD_MONO}
-                />
-              </div>
-              <div>
-                <label className={LABEL}>Start command (optional)</label>
-                <input
-                  value={form.startCommand}
-                  onChange={(e) => set('startCommand', e.target.value)}
-                  className={FIELD_MONO}
-                />
-              </div>
-            </div>
-          </div>
-        ) : (
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
-            <label className={LABEL}>Image</label>
-            <input value={form.image} onChange={(e) => set('image', e.target.value)} className={FIELD_MONO} />
-          </div>
-        )}
-      </Section>
-
-      <Section title="Build & deploy">
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-          <div>
-            <label className={LABEL}>Port</label>
+            <label className="mb-1 block text-[11.5px] text-ink-400">Service name</label>
             <input
-              type="number"
-              value={form.port}
-              onChange={(e) => set('port', e.target.value)}
-              placeholder="auto"
-              className={FIELD_MONO}
+              value={form.name}
+              onChange={(e) => setForm({ ...form, name: e.target.value })}
+              className="h-9 w-full rounded-[8px] border border-ink-700 bg-ink-900 px-2.5 text-[12.5px] text-ink-100 focus:border-brand-400"
             />
           </div>
           <div>
-            <label className={LABEL}>Healthcheck path</label>
-            <input value={form.healthcheckPath} onChange={(e) => set('healthcheckPath', e.target.value)} className={FIELD_MONO} />
+            <label className="mb-1 flex items-center justify-between text-[11.5px] text-ink-400">
+              <span>Port</span>
+              {detail.activeDeployment && (detail.activeDeployment as any).port && (
+                <span className="font-mono text-[10px] text-ok-400">
+                  live: {(detail.activeDeployment as any).port}
+                </span>
+              )}
+            </label>
+            <input
+              value={form.port}
+              onChange={(e) => setForm({ ...form, port: e.target.value })}
+              className="h-9 w-full rounded-[8px] border border-ink-700 bg-ink-900 px-2.5 font-mono text-[12.5px] text-ink-100 focus:border-brand-400"
+            />
+          </div>
+        </div>
+
+        {detail.source_type === 'repo' ? (
+          <>
+            <div>
+              <label className="mb-1 block text-[11.5px] text-ink-400">Repository URL</label>
+              <input
+                value={form.repoUrl}
+                onChange={(e) => setForm({ ...form, repoUrl: e.target.value })}
+                className="h-9 w-full rounded-[8px] border border-ink-700 bg-ink-900 px-2.5 font-mono text-[12px] text-ink-100 focus:border-brand-400"
+              />
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-[11.5px] text-ink-400">Branch</label>
+                <input
+                  value={form.branch}
+                  onChange={(e) => setForm({ ...form, branch: e.target.value })}
+                  className="h-9 w-full rounded-[8px] border border-ink-700 bg-ink-900 px-2.5 text-[12.5px] text-ink-100 focus:border-brand-400"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11.5px] text-ink-400">Dockerfile path</label>
+                <input
+                  value={form.dockerfilePath}
+                  onChange={(e) => setForm({ ...form, dockerfilePath: e.target.value })}
+                  placeholder="auto-detect"
+                  className="h-9 w-full rounded-[8px] border border-ink-700 bg-ink-900 px-2.5 font-mono text-[12px] text-ink-100 focus:border-brand-400"
+                />
+              </div>
+            </div>
+          </>
+        ) : (
+          <div>
+            <label className="mb-1 block text-[11.5px] text-ink-400">Docker image</label>
+            <input
+              value={form.image}
+              onChange={(e) => setForm({ ...form, image: e.target.value })}
+              className="h-9 w-full rounded-[8px] border border-ink-700 bg-ink-900 px-2.5 font-mono text-[12px] text-ink-100 focus:border-brand-400"
+            />
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div>
+            <label className="mb-1 block text-[11.5px] text-ink-400">Build command</label>
+            <input
+              value={form.buildCommand}
+              onChange={(e) => setForm({ ...form, buildCommand: e.target.value })}
+              placeholder="default"
+              className="h-9 w-full rounded-[8px] border border-ink-700 bg-ink-900 px-2.5 font-mono text-[12px] text-ink-100 focus:border-brand-400"
+            />
           </div>
           <div>
-            <label className={LABEL}>Healthcheck type</label>
-            <select value={form.checkType} onChange={(e) => set('checkType', e.target.value)} className={FIELD}>
+            <label className="mb-1 block text-[11.5px] text-ink-400">Start command</label>
+            <input
+              value={form.startCommand}
+              onChange={(e) => setForm({ ...form, startCommand: e.target.value })}
+              placeholder="image default"
+              className="h-9 w-full rounded-[8px] border border-ink-700 bg-ink-900 px-2.5 font-mono text-[12px] text-ink-100 focus:border-brand-400"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div>
+            <label className="mb-1 block text-[11.5px] text-ink-400">Health check</label>
+            <select
+              value={form.checkType}
+              onChange={(e) => setForm({ ...form, checkType: e.target.value as any })}
+              className="h-9 w-full rounded-[8px] border border-ink-700 bg-ink-900 px-2.5 text-[12px] text-ink-100"
+            >
               <option value="http">HTTP</option>
               <option value="tcp">TCP</option>
               <option value="none">None</option>
             </select>
           </div>
           <div>
-            <label className={LABEL}>CPU limit (cores)</label>
+            <label className="mb-1 block text-[11.5px] text-ink-400">Health path</label>
             <input
-              type="number"
-              step="0.1"
-              min="0.1"
-              value={form.cpuLimit}
-              onChange={(e) => set('cpuLimit', e.target.value)}
-              placeholder="unlimited"
-              className={FIELD_MONO}
+              value={form.healthcheckPath}
+              onChange={(e) => setForm({ ...form, healthcheckPath: e.target.value })}
+              className="h-9 w-full rounded-[8px] border border-ink-700 bg-ink-900 px-2.5 font-mono text-[12px] text-ink-100 focus:border-brand-400"
             />
           </div>
           <div>
-            <label className={LABEL}>Memory limit (MB)</label>
+            <label className="mb-1 block text-[11.5px] text-ink-400">Restart policy</label>
+            <select
+              value={form.restartPolicy}
+              onChange={(e) => setForm({ ...form, restartPolicy: e.target.value as any })}
+              className="h-9 w-full rounded-[8px] border border-ink-700 bg-ink-900 px-2.5 text-[12px] text-ink-100"
+            >
+              <option value="unless-stopped">unless-stopped</option>
+              <option value="always">always</option>
+              <option value="on-failure">on-failure (5x)</option>
+              <option value="no">no</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div>
+            <label className="mb-1 block text-[11.5px] text-ink-400">CPU limit (vCPU)</label>
             <input
-              type="number"
-              min="16"
-              value={form.memoryLimit}
-              onChange={(e) => set('memoryLimit', e.target.value)}
-              placeholder="unlimited"
-              className={FIELD_MONO}
+              value={form.cpuLimit}
+              onChange={(e) => setForm({ ...form, cpuLimit: e.target.value })}
+              placeholder="e.g. 0.5 or 2"
+              className="h-9 w-full rounded-[8px] border border-ink-700 bg-ink-900 px-2.5 font-mono text-[12px] text-ink-100 focus:border-brand-400"
             />
           </div>
-          <div className="col-span-2 flex flex-col justify-end gap-2 pb-1.5 sm:col-span-1">
-            <label className="flex items-center gap-2 text-[12px] text-ink-300">
-              <input
-                type="checkbox"
-                checked={form.publicNetworking}
-                onChange={(e) => set('publicNetworking', e.target.checked)}
-                className="h-3.5 w-3.5 accent-brand-500"
-              />
-              Public HTTP networking
-            </label>
-            <label className="flex items-center gap-2 text-[12px] text-ink-300">
+          <div>
+            <label className="mb-1 block text-[11.5px] text-ink-400">Memory limit (MB)</label>
+            <input
+              value={form.memoryLimit}
+              onChange={(e) => setForm({ ...form, memoryLimit: e.target.value })}
+              placeholder="e.g. 512"
+              className="h-9 w-full rounded-[8px] border border-ink-700 bg-ink-900 px-2.5 font-mono text-[12px] text-ink-100 focus:border-brand-400"
+            />
+          </div>
+        </div>
+
+        <div className="flex flex-wrap gap-4 pt-1 text-[12px] text-ink-300">
+          <label className="flex cursor-pointer items-center gap-2">
+            <input
+              type="checkbox"
+              checked={form.publicNetworking}
+              onChange={(e) => setForm({ ...form, publicNetworking: e.target.checked })}
+              className="h-3.5 w-3.5 accent-brand-500"
+            />
+            Public networking (Traefik)
+          </label>
+          {detail.source_type === 'repo' && (
+            <label className="flex cursor-pointer items-center gap-2">
               <input
                 type="checkbox"
                 checked={form.autoDeploy}
-                onChange={(e) => set('autoDeploy', e.target.checked)}
+                onChange={(e) => setForm({ ...form, autoDeploy: e.target.checked })}
                 className="h-3.5 w-3.5 accent-brand-500"
               />
-              Auto-deploy on push
+              Auto-deploy on webhook push
             </label>
-          </div>
+          )}
         </div>
+      </section>
 
-        <div className="mt-1 rounded-md border border-ink-800 bg-ink-900 px-3.5 py-3 text-[12px]">
-          <div className="mb-2 flex items-center justify-between">
-            <span className="font-medium text-ink-100">Networking</span>
-            <span className="text-[11px] text-ink-500">environment: {envName}</span>
+      {/* Git / Docker Registry Credentials */}
+      <section className="space-y-3 rounded-[12px] border border-ink-700 bg-ink-850 p-4">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-[13px] font-semibold text-ink-100">
+            <KeyRound className="h-4 w-4 text-ink-300" />
+            {detail.source_type === 'repo' ? 'Git Credentials' : 'Docker Registry Credentials'}
           </div>
-          <div className="space-y-2 font-mono text-[11px]">
-            <div className="flex items-center gap-2">
-              <span className="w-24 shrink-0 font-sans text-ink-500">Private</span>
-              <span className="truncate text-ok-400">{detail.internalUrl}</span>
-            </div>
-            {detail.domains.map((d) => (
-              <div key={d.id} className="flex items-center gap-2">
-                <span className="w-24 shrink-0 font-sans text-ink-500">{d.is_generated ? 'Auto domain' : 'Custom'}</span>
-                <span className="truncate text-brand-300">
-                  {detail.public_networking
-                    ? `http://${d.host}${detail.proxyPort && detail.proxyPort !== '80' ? `:${detail.proxyPort}` : ''}`
-                    : d.host}
-                </span>
-                <button
-                  onClick={() => removeDomain(d.id)}
-                  className="ml-auto rounded p-1 text-ink-500 transition-colors hover:bg-err-950 hover:text-err-300"
-                  title="Remove domain"
-                >
-                  <Trash2 size={12} />
-                </button>
+          <span
+            className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${
+              (detail.source_type === 'repo' ? detail.hasGitToken : detail.hasRegistryPassword)
+                ? 'border-ok-900 bg-ok-950 text-ok-300'
+                : 'border-ink-700 bg-ink-800 text-ink-400'
+            }`}
+          >
+            {(detail.source_type === 'repo' ? detail.hasGitToken : detail.hasRegistryPassword)
+              ? 'Encrypted & saved'
+              : 'Public / None'}
+          </span>
+        </div>
+        <p className="text-[11.5px] text-ink-400">
+          {detail.source_type === 'repo'
+            ? 'Authenticate private HTTPS clones (GitHub, GitLab, Bitbucket, Gitea). Tokens are AES-256-GCM encrypted and redacted from logs.'
+            : 'Authenticate private image pulls (GHCR, Docker Hub, custom registries). Passwords are AES-256-GCM encrypted and redacted from logs.'}
+        </p>
+
+        {detail.source_type === 'repo' ? (
+          <div className="space-y-2.5">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-[11.5px] text-ink-400">Username (optional)</label>
+                <input
+                  value={form.gitUsername}
+                  onChange={(e) => setForm({ ...form, gitUsername: e.target.value })}
+                  placeholder="x-access-token / oauth2"
+                  autoComplete="off"
+                  className="h-9 w-full rounded-[8px] border border-ink-700 bg-ink-900 px-2.5 text-[12px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+                />
               </div>
-            ))}
-            {detail.check_type === 'tcp' && detail.host_port && (
-              <div className="flex items-center gap-2">
-                <span className="w-24 shrink-0 font-sans text-ink-500">External TCP</span>
-                <span className="truncate text-info-300">
-                  {detail.host}:{detail.host_port}
-                </span>
-              </div>
-            )}
-          </div>
-          {detail.public_networking && (
-            <div className="mt-2.5 flex items-center gap-2 border-t border-ink-800 pt-2.5">
-              <input
-                value={newHost}
-                onChange={(e) => setNewHost(e.target.value)}
-                placeholder="custom.example.com"
-                className="h-8 flex-1 rounded-md border border-ink-700 bg-ink-800 px-2 font-mono text-[11px] placeholder-ink-600 transition-colors focus:border-brand-400"
-              />
-              <button onClick={addDomain} className={BTN_SMALL}>
-                <Plus size={11} /> Bind
-              </button>
-            </div>
-          )}
-          {detail.source_type === 'repo' && (
-            <div className="mt-2.5 flex items-center gap-2 border-t border-ink-800 pt-2.5">
-              <span className="shrink-0 text-[11px] text-ink-500">Webhook</span>
-              <code className="min-w-0 flex-1 truncate font-mono text-[10px] text-ink-300">{webhookUrl}</code>
-              <button
-                onClick={() => {
-                  void navigator.clipboard?.writeText(webhookUrl);
-                  onNotice({ kind: 'ok', text: 'Webhook URL copied.' });
-                }}
-                className="rounded p-1 text-ink-500 transition-colors hover:text-ink-100"
-                title="Copy webhook URL"
-              >
-                <Copy size={12} />
-              </button>
-            </div>
-          )}
-          {detail.source_type === 'repo' && (
-            <div className="mt-2.5 border-t border-ink-800 pt-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] text-ink-500">
-                  Webhook secret{' '}
-                  <span className="text-ink-600">
-                    (HMAC-SHA256 · {detail.hasWebhookSecret && !clearSecret ? 'configured' : 'not set'})
-                  </span>
-                </span>
-                {detail.hasWebhookSecret && (
+              <div>
+                <label className="mb-1 block text-[11.5px] text-ink-400">Personal access token</label>
+                <div className="relative">
+                  <input
+                    type={showCreds ? 'text' : 'password'}
+                    value={gitToken}
+                    onChange={(e) => {
+                      setGitToken(e.target.value);
+                      setClearGitToken(false);
+                    }}
+                    placeholder={detail.hasGitToken ? 'Saved — enter new token to replace' : 'ghp_... / glpat-...'}
+                    autoComplete="new-password"
+                    className="h-9 w-full rounded-[8px] border border-ink-700 bg-ink-900 pl-2.5 pr-9 font-mono text-[12px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+                  />
                   <button
                     type="button"
-                    onClick={() => {
-                      setClearSecret((v) => !v);
-                      setWebhookSecret('');
-                    }}
-                    className="text-[11px] text-ink-400 underline-offset-2 transition-colors hover:text-err-300 hover:underline"
+                    onClick={() => setShowCreds((v) => !v)}
+                    aria-label={showCreds ? 'Hide token' : 'Show token'}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-ink-500 hover:text-ink-200"
                   >
-                    {clearSecret ? 'Keep current' : 'Remove secret'}
+                    {showCreds ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                   </button>
-                )}
+                </div>
               </div>
-              {(!detail.hasWebhookSecret || !clearSecret) && (
-                <input
-                  type="password"
-                  autoComplete="off"
-                  spellCheck={false}
-                  value={webhookSecret}
-                  onChange={(e) => setWebhookSecret(e.target.value)}
-                  placeholder={detail.hasWebhookSecret ? 'Enter a new secret to rotate' : 'Paste the GitHub webhook secret'}
-                  className="focus-ring mt-2 h-8 w-full rounded-md border border-ink-700 bg-ink-800 px-2 font-mono text-[11px] text-ink-100 placeholder-ink-600 transition-colors"
-                />
-              )}
-              <p className="mt-1.5 text-[10px] leading-4 text-ink-600">
-                Save settings to apply. With a secret set, GitHub signatures are verified on every push.
-              </p>
             </div>
-          )}
-        </div>
-      </Section>
-
-      <Section title="Persistent volumes">
-        {detail.volumes.length === 0 ? (
-          <div className="rounded-md border border-dashed border-ink-700 px-3 py-3 text-[12px] text-ink-500">
-            No volumes attached. Mount a Docker volume to keep data across deployments.
+            {detail.hasGitToken && (
+              <label className="flex cursor-pointer items-center gap-2 text-[11.5px] text-ink-400">
+                <input
+                  type="checkbox"
+                  checked={clearGitToken}
+                  onChange={(e) => setClearGitToken(e.target.checked)}
+                  className="h-3.5 w-3.5 accent-err-400"
+                />
+                Remove stored Git token on save
+              </label>
+            )}
           </div>
         ) : (
-          <div className="space-y-2">
+          <div className="space-y-2.5">
+            <div>
+              <label className="mb-1 block text-[11.5px] text-ink-400">Registry server (optional)</label>
+              <input
+                value={form.registryServer}
+                onChange={(e) => setForm({ ...form, registryServer: e.target.value })}
+                placeholder="Auto from image (e.g. ghcr.io)"
+                autoComplete="off"
+                className="h-9 w-full rounded-[8px] border border-ink-700 bg-ink-900 px-2.5 font-mono text-[12px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+              />
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-[11.5px] text-ink-400">Username</label>
+                <input
+                  value={form.registryUsername}
+                  onChange={(e) => setForm({ ...form, registryUsername: e.target.value })}
+                  placeholder="docker / github username"
+                  autoComplete="off"
+                  className="h-9 w-full rounded-[8px] border border-ink-700 bg-ink-900 px-2.5 text-[12px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11.5px] text-ink-400">Password / Access token</label>
+                <div className="relative">
+                  <input
+                    type={showCreds ? 'text' : 'password'}
+                    value={registryPassword}
+                    onChange={(e) => {
+                      setRegistryPassword(e.target.value);
+                      setClearRegistryPassword(false);
+                    }}
+                    placeholder={
+                      detail.hasRegistryPassword ? 'Saved — enter new to replace' : 'ghp_... / dckr_pat_...'
+                    }
+                    autoComplete="new-password"
+                    className="h-9 w-full rounded-[8px] border border-ink-700 bg-ink-900 pl-2.5 pr-9 font-mono text-[12px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowCreds((v) => !v)}
+                    aria-label={showCreds ? 'Hide password' : 'Show password'}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-ink-500 hover:text-ink-200"
+                  >
+                    {showCreds ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                  </button>
+                </div>
+              </div>
+            </div>
+            {detail.hasRegistryPassword && (
+              <label className="flex cursor-pointer items-center gap-2 text-[11.5px] text-ink-400">
+                <input
+                  type="checkbox"
+                  checked={clearRegistryPassword}
+                  onChange={(e) => setClearRegistryPassword(e.target.checked)}
+                  className="h-3.5 w-3.5 accent-err-400"
+                />
+                Remove stored registry password on save
+              </label>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* Networking & Domains */}
+      <section className="space-y-3 rounded-[12px] border border-ink-700 bg-ink-850 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-[13px] font-semibold text-ink-100">
+            <Globe className="h-4 w-4 text-info-300" /> Networking &amp; Domains
+          </div>
+          {cfStatus && (
+            <span
+              className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${
+                cfStatus.configured
+                  ? 'border-ok-900 bg-ok-950 text-ok-300'
+                  : 'border-ink-700 bg-ink-800 text-ink-400'
+              }`}
+            >
+              {cfStatus.configured ? 'CF Auto-sync active' : 'CF Manual DNS'}
+            </span>
+          )}
+        </div>
+        {cfStatus && !cfStatus.configured && (
+          <div className="rounded-[9px] border border-ink-700/80 bg-ink-900/70 px-3 py-2 text-[11px] leading-relaxed text-ink-400">
+            To auto-create Cloudflare Tunnel routes &amp; CNAME records when adding a domain, set{' '}
+            <code className="rounded bg-ink-800 px-1 py-0.5 font-mono text-[10px] text-ink-200">
+              {cfStatus.missing.join(', ')}
+            </code>{' '}
+            in <code className="font-mono text-ink-300">.env</code> (Account/Tunnel IDs auto-read from{' '}
+            <code className="font-mono text-ink-300">CLOUDFLARE_TUNNEL_TOKEN</code>).
+          </div>
+        )}
+        <div className="rounded-[9px] border border-ink-700/70 bg-ink-900 px-3 py-2 text-[11.5px]">
+          <div className="text-[10px] uppercase tracking-wider text-ink-500">Private internal URL</div>
+          <div className="mt-0.5 flex items-center justify-between gap-2">
+            <code className="truncate font-mono text-ok-300">{detail.internalUrl}</code>
+            <button
+              onClick={() => void copySafe(detail.internalUrl || '', toast, 'Copied internal URL')}
+              className="text-ink-500 hover:text-ink-200"
+            >
+              <Copy className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+        {!detail.public_networking && detail.host_port && (
+          <div className="rounded-[9px] border border-ink-700/70 bg-ink-900 px-3 py-2 text-[11.5px]">
+            <div className="text-[10px] uppercase tracking-wider text-ink-500">External TCP proxy</div>
+            <code className="font-mono text-ink-200">
+              {detail.host}:{detail.host_port}
+            </code>
+          </div>
+        )}
+
+        <div className="space-y-2">
+          {detail.domains.map((dom) => {
+            const v = verifyState[dom.id];
+            const url = `https://${dom.host}`;
+            const dnsOpen = openDnsId === dom.id;
+            const inst = dom.dnsInstructions;
+            return (
+              <div
+                key={dom.id}
+                className="overflow-hidden rounded-[9px] border border-ink-700 bg-ink-900/70"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+                  <div className="min-w-0 flex-1">
+                    <a
+                      href={url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 font-mono text-[12px] text-ink-100 hover:underline"
+                    >
+                      {dom.host} <ExternalLink className="h-3 w-3 text-ink-500" />
+                    </a>
+                    <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[10px] text-ink-500">
+                      <span>{dom.is_generated ? 'Auto-generated' : 'Custom'}</span>
+                      {dom.cf_synced && (
+                        <span className="rounded bg-ok-950 px-1.5 py-0.5 text-ok-300">CF synced</span>
+                      )}
+                      {dom.cf_sync_error && !dom.cf_synced && (
+                        <span className="max-w-[200px] truncate text-err-300" title={dom.cf_sync_error}>
+                          CF error
+                        </span>
+                      )}
+                      {(v || dom.last_verify_status) && (
+                        <span
+                          className={
+                            (v?.status || dom.last_verify_status) === 'verified'
+                              ? 'text-ok-400'
+                              : 'text-warn-300'
+                          }
+                        >
+                          {v?.label || dom.last_verify_status}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    {cfStatus?.configured && (
+                      <button
+                        disabled={domainBusy === `cf:${dom.id}`}
+                        onClick={() => void syncDomainCf(dom.id, dom.host)}
+                        title="Sync Tunnel ingress + DNS CNAME to Cloudflare"
+                        className="inline-flex h-7 items-center gap-1 rounded-[7px] border border-ink-700 bg-ink-800 px-2 text-[11px] text-ink-200 hover:bg-ink-750 disabled:opacity-40"
+                      >
+                        {domainBusy === `cf:${dom.id}` ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <RefreshCw className="h-3 w-3" />
+                        )}
+                        Sync CF
+                      </button>
+                    )}
+                    <button
+                      onClick={() => setOpenDnsId(dnsOpen ? null : dom.id)}
+                      className={`inline-flex h-7 items-center rounded-[7px] border px-2 text-[11px] transition ${
+                        dnsOpen
+                          ? 'border-white/40 bg-ink-750 text-ink-100'
+                          : 'border-ink-700 bg-ink-800 text-ink-400 hover:text-ink-100'
+                      }`}
+                    >
+                      DNS
+                    </button>
+                    <button
+                      disabled={domainBusy === dom.id}
+                      onClick={() => void verifyDomain(dom.id)}
+                      className="inline-flex h-7 items-center gap-1 rounded-[7px] border border-ink-700 bg-ink-800 px-2 text-[11px] text-ink-300 hover:text-ink-100 disabled:opacity-40"
+                    >
+                      {domainBusy === dom.id ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <CheckCircle2 className="h-3 w-3" />
+                      )}
+                      Verify
+                    </button>
+                    <button
+                      onClick={async () => {
+                        await api(`/domains/${dom.id}`, { method: 'DELETE' });
+                        toast.ok(
+                          cfStatus?.configured ? 'Domain & Cloudflare route removed' : 'Domain removed'
+                        );
+                        await onSaved();
+                      }}
+                      className="flex h-7 w-7 items-center justify-center rounded-[7px] border border-ink-700 bg-ink-800 text-ink-500 hover:text-err-300"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  </div>
+                </div>
+
+                {dnsOpen && inst && (
+                  <div className="space-y-2 border-t border-ink-700/70 bg-ink-950/70 px-3 py-2.5 text-[11px]">
+                    {dom.cf_sync_error && (
+                      <div className="rounded-[7px] border border-err-400/25 bg-err-950 px-2.5 py-1.5 text-err-300">
+                        Cloudflare sync error: {dom.cf_sync_error}
+                      </div>
+                    )}
+                    {inst.cnameTarget && (
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-[9.5px] uppercase tracking-wider text-ink-500">
+                            CNAME Record ({inst.cnameName}) → Tunnel Target
+                          </div>
+                          <code className="block truncate font-mono text-ink-200">
+                            {inst.cnameTarget}
+                          </code>
+                        </div>
+                        <button
+                          onClick={() => void copySafe(inst.cnameTarget || '', toast, 'Copied CNAME target')}
+                          className="shrink-0 rounded p-1 text-ink-500 hover:text-ink-100"
+                        >
+                          <Copy className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    )}
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-[9.5px] uppercase tracking-wider text-ink-500">
+                          Tunnel Public Hostname Origin
+                        </div>
+                        <code className="block truncate font-mono text-ink-200">
+                          {inst.originUrl}
+                          {inst.servicePort ? ` → service :${inst.servicePort}` : ''}
+                        </code>
+                        <div className="mt-0.5 text-[10px] text-ink-500">
+                          Routes through Traefik edge to your service port so multiple services can share ports safely.
+                        </div>
+                      </div>
+                      <button
+                        onClick={() => void copySafe(inst.originUrl, toast, 'Copied origin URL')}
+                        className="shrink-0 rounded p-1 text-ink-500 hover:text-ink-100"
+                      >
+                        <Copy className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-[9.5px] uppercase tracking-wider text-ink-500">
+                          Optional Verification TXT ({inst.txtName})
+                        </div>
+                        <code className="block truncate font-mono text-ink-400">{inst.txtValue}</code>
+                      </div>
+                      <button
+                        onClick={() => void copySafe(inst.txtValue, toast, 'Copied TXT value')}
+                        className="shrink-0 rounded p-1 text-ink-500 hover:text-ink-100"
+                      >
+                        <Copy className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="flex gap-2">
+          <input
+            value={newDomain}
+            onChange={(e) => setNewDomain(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                void addDomain();
+              }
+            }}
+            placeholder="app.yourdomain.com"
+            className="h-9 flex-1 rounded-[8px] border border-ink-700 bg-ink-900 px-2.5 font-mono text-[12px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+          />
+          <button
+            disabled={domainBusy === 'add' || !newDomain.trim()}
+            onClick={() => void addDomain()}
+            className="h-9 rounded-[8px] border border-ink-700 bg-ink-800 px-3 text-[12px] font-medium text-ink-100 hover:bg-ink-750 disabled:opacity-40"
+          >
+            {domainBusy === 'add' ? 'Adding…' : 'Add'}
+          </button>
+        </div>
+      </section>
+
+      {/* Volumes */}
+      <section className="space-y-3 rounded-[12px] border border-ink-700 bg-ink-850 p-4">
+        <div className="flex items-center gap-2 text-[13px] font-semibold text-ink-100">
+          <HardDrive className="h-4 w-4 text-warn-300" /> Persistent Volumes
+        </div>
+        {detail.volumes.length > 0 && (
+          <div className="space-y-1.5">
             {detail.volumes.map((v) => (
-              <div key={v.id} className="flex items-center gap-2 rounded-md border border-ink-800 bg-ink-900 px-3 py-2">
-                <HardDrive size={13} className="text-ink-400" />
-                <span className="font-mono text-[11px] text-ink-100">{v.name}</span>
-                <span className="text-ink-500">→</span>
-                <span className="font-mono text-[11px] text-brand-300">{v.mount_path}</span>
+              <div
+                key={v.id}
+                className="flex items-center justify-between rounded-[9px] border border-ink-700 bg-ink-900/70 px-3 py-2 text-[12px]"
+              >
+                <div>
+                  <span className="font-medium text-ink-100">{v.name}</span>
+                  <span className="ml-2 font-mono text-[11px] text-ink-400">{v.mount_path}</span>
+                </div>
                 <button
-                  onClick={() => removeVolume(v.id)}
-                  className="ml-auto rounded p-1 text-ink-500 transition-colors hover:bg-err-950 hover:text-err-300"
-                  title="Remove volume"
+                  onClick={() => setDeleteVolId(v.id)}
+                  className="rounded p-1 text-ink-500 hover:text-err-300"
                 >
-                  <Trash2 size={12} />
+                  <Trash2 className="h-3.5 w-3.5" />
                 </button>
               </div>
             ))}
           </div>
         )}
-        <div className="mt-2.5 flex flex-wrap items-center gap-2">
+        <div className="grid grid-cols-[1fr_1.4fr_auto] gap-2">
           <input
             value={volName}
             onChange={(e) => setVolName(e.target.value)}
-            placeholder="name"
-            className="h-8 w-28 rounded-md border border-ink-700 bg-ink-800 px-2 font-mono text-[11px] placeholder-ink-600 transition-colors focus:border-brand-400"
+            placeholder="data"
+            className="h-9 rounded-[8px] border border-ink-700 bg-ink-900 px-2.5 text-[12px] text-ink-100 focus:border-brand-400"
           />
           <input
             value={volPath}
             onChange={(e) => setVolPath(e.target.value)}
-            placeholder="/data"
-            className="h-8 min-w-[100px] flex-1 rounded-md border border-ink-700 bg-ink-800 px-2 font-mono text-[11px] placeholder-ink-600 transition-colors focus:border-brand-400"
+            placeholder="/var/lib/data"
+            className="h-9 rounded-[8px] border border-ink-700 bg-ink-900 px-2.5 font-mono text-[12px] text-ink-100 focus:border-brand-400"
           />
-          <button onClick={addVolume} className={`${BTN_SMALL} shrink-0`}>
-            <Plus size={11} /> Add volume
+          <button
+            disabled={volBusy || !volPath.trim()}
+            onClick={() => void addVolume()}
+            className="h-9 rounded-[8px] border border-ink-700 bg-ink-800 px-3 text-[12px] font-medium text-ink-100 hover:bg-ink-750 disabled:opacity-40"
+          >
+            {volBusy ? '…' : 'Attach'}
           </button>
         </div>
-      </Section>
+      </section>
 
-      <div className="flex items-center gap-3 pb-2 pt-1">
-        <button onClick={save} disabled={saving || !dirty} className={`${BTN_PRIMARY} px-4`}>
-          <Save size={13} /> {saving ? 'Saving…' : 'Save settings'}
-        </button>
-        {dirty && <span className="text-[12px] text-warn-300">Unsaved changes</span>}
-      </div>
+      {/* GitHub Webhook */}
+      {detail.source_type === 'repo' && (
+        <section className="space-y-3 rounded-[12px] border border-ink-700 bg-ink-850 p-4">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2 text-[13px] font-semibold text-ink-100">
+              <Webhook className="h-4 w-4 text-brand-300" /> GitHub Webhook
+            </div>
+            <span
+              className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${
+                detail.hasWebhookSecret
+                  ? 'border-ok-900 bg-ok-950 text-ok-300'
+                  : 'border-warn-950 bg-warn-950 text-warn-300'
+              }`}
+            >
+              {detail.hasWebhookSecret ? 'HMAC signed' : 'Unsigned'}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-2 rounded-[8px] border border-ink-700 bg-ink-900 px-3 py-2 font-mono text-[11px] text-ink-300">
+            <span className="truncate">{webhookUrl}</span>
+            <button onClick={() => void copySafe(webhookUrl, toast, 'Copied webhook URL')}>
+              <Copy className="h-3.5 w-3.5 text-ink-500 hover:text-ink-100" />
+            </button>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <input
+              type="password"
+              value={webhookSecret}
+              onChange={(e) => {
+                setWebhookSecret(e.target.value);
+                setClearSecret(false);
+              }}
+              placeholder={detail.hasWebhookSecret ? 'Enter new secret to replace' : 'Set HMAC secret'}
+              className="h-9 min-w-[180px] flex-1 rounded-[8px] border border-ink-700 bg-ink-900 px-2.5 text-[12px] text-ink-100 focus:border-brand-400"
+            />
+            <button
+              type="button"
+              onClick={() => void rotateWebhook()}
+              className="h-9 rounded-[8px] border border-ink-700 bg-ink-800 px-2.5 text-[11.5px] text-ink-200 hover:bg-ink-750"
+            >
+              Generate
+            </button>
+            <button
+              type="button"
+              onClick={() => void testWebhook()}
+              className="h-9 rounded-[8px] border border-ink-700 bg-ink-800 px-2.5 text-[11.5px] text-ink-200 hover:bg-ink-750"
+            >
+              Test ping
+            </button>
+          </div>
+          {generatedSecret && (
+            <div className="flex items-center justify-between gap-2 rounded-[8px] border border-ok-900 bg-ok-950 px-3 py-2 text-[11.5px] text-ok-300">
+              <span className="truncate font-mono">New secret: {generatedSecret}</span>
+              <button onClick={() => void copySafe(generatedSecret, toast, 'Copied secret')}>
+                <Copy className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+          {detail.hasWebhookSecret && (
+            <label className="flex cursor-pointer items-center gap-2 text-[11.5px] text-ink-400">
+              <input
+                type="checkbox"
+                checked={clearSecret}
+                onChange={(e) => setClearSecret(e.target.checked)}
+                className="h-3.5 w-3.5 accent-err-400"
+              />
+              Remove stored webhook secret on save
+            </label>
+          )}
+          {deliveries.length > 0 && (
+            <div className="space-y-1 border-t border-ink-700/60 pt-2.5">
+              <div className="text-[10.5px] uppercase tracking-wider text-ink-500">
+                Recent deliveries
+              </div>
+              {deliveries.slice(0, 5).map((d) => (
+                <div
+                  key={d.id}
+                  className="flex items-center justify-between gap-2 text-[11px] text-ink-400"
+                >
+                  <span className="flex items-center gap-1.5 truncate">
+                    {d.status === 'ok' || d.status === 'deployed' ? (
+                      <CheckCircle2 className="h-3 w-3 shrink-0 text-ok-400" />
+                    ) : (
+                      <XCircle className="h-3 w-3 shrink-0 text-warn-300" />
+                    )}
+                    <span className="font-mono text-ink-300">{d.event}</span>
+                    <span className="truncate">{d.detail}</span>
+                  </span>
+                  <span className="shrink-0 text-ink-500">{timeAgo(d.created_at)}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
 
-      <section className="rounded-[10px] border border-err-400/25 bg-err-950/50 p-4">
-        <div className="mb-2 flex items-center gap-2 text-[13px] font-semibold text-err-300">
-          <AlertTriangle size={14} /> Danger zone
-        </div>
-        <p className="mb-3 text-[12px] leading-4 text-ink-400">
-          Delete this service, stop its containers and remove its volumes. This cannot be undone.
+      {/* Danger zone */}
+      <section className="rounded-[12px] border border-err-400/25 bg-err-950/35 p-4">
+        <div className="text-[13px] font-semibold text-err-300">Danger zone</div>
+        <p className="mt-1 text-[12px] text-ink-400">
+          Stops and removes this service’s containers, deployments, and persistent volumes across all environments.
         </p>
         <button
-          onClick={deleteService}
-          disabled={busy !== null}
-          className="flex h-8 items-center gap-1.5 rounded-md border border-err-400/40 bg-err-950 px-3 text-[12px] font-medium text-err-300 transition-colors hover:bg-err-400/20 disabled:opacity-40"
+          onClick={() => setConfirmDelete(true)}
+          className="mt-3 inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-err-400/35 bg-err-950 px-3 text-[12px] font-medium text-err-300 hover:bg-err-400/15"
         >
-          <Trash2 size={12} /> Delete service
+          <Trash2 className="h-3.5 w-3.5" /> Delete service
         </button>
       </section>
-    </div>
-  );
-}
 
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
-  return (
-    <section className="rounded-[10px] border border-ink-800 bg-ink-850 p-4">
-      <h3 className="mb-3 flex items-center gap-2 text-[13px] font-semibold text-ink-100">
-        <SettingsIcon size={13} className="text-ink-400" /> {title}
-      </h3>
-      <div className="space-y-3">{children}</div>
-    </section>
+      {/* Sticky save bar */}
+      <div className="sticky bottom-0 z-10 flex items-center justify-between rounded-[11px] border border-white/10 bg-[#111114]/95 px-3.5 py-2.5 shadow-[0_-10px_28px_rgba(0,0,0,0.55)] backdrop-blur-xl">
+        <span className={`text-[11.5px] ${dirty ? 'text-warn-300' : 'text-ink-500'}`}>
+          {dirty ? 'Unsaved settings changes' : 'All changes saved'}
+        </span>
+        <button
+          disabled={saving || !dirty}
+          onClick={() => void save()}
+          className="btn-primary btn-sheen inline-flex h-8 items-center gap-1.5 rounded-[9px] px-4 text-[12px] font-semibold text-ink-950 disabled:opacity-40"
+        >
+          {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+          Save settings
+        </button>
+      </div>
+
+      <ConfirmDialog
+        open={deleteVolId !== null}
+        title="Remove volume?"
+        description="Detaches and deletes this Docker volume permanently. Stop the service first if it is currently mounted."
+        confirmLabel="Remove volume"
+        danger
+        onConfirm={() => void deleteVolume()}
+        onCancel={() => setDeleteVolId(null)}
+      />
+
+      <ConfirmDialog
+        open={confirmDelete}
+        title={`Delete service “${detail.name}”?`}
+        description="This permanently destroys all deployments, variables, domains, and volumes for this service."
+        confirmLabel="Delete service"
+        danger
+        busy={deleting}
+        onConfirm={() => void removeService()}
+        onCancel={() => setConfirmDelete(false)}
+      />
+    </div>
   );
 }

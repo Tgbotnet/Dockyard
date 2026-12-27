@@ -1,8 +1,9 @@
 import { Worker } from 'bullmq';
 import { config } from './config.js';
-import { initDb, query } from './db.js';
+import { initDb, query, queryOne } from './db.js';
 import { newRedis, redis } from './lib/redis.js';
 import { performDeploy } from './lib/deploy.js';
+import { startMetricsCollector } from './lib/metrics.js';
 
 console.log('[worker] starting, redis:', config.redisUrl);
 
@@ -15,60 +16,90 @@ process.on('unhandledRejection', (err: any) => {
 });
 
 const DEPLOY_TIMEOUT_MS = Number(process.env.DEPLOY_TIMEOUT_MS || 300000);
+// Simple per-(service, env) lock chain to serialize concurrent deploys of the same service.
+const serviceLocks = new Map<string, Promise<unknown>>();
+
+async function withServiceLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const prev = serviceLocks.get(key) || Promise.resolve();
+  let release!: () => void;
+  const next = new Promise<void>((r) => {
+    release = r;
+  });
+  serviceLocks.set(key, prev.then(() => next));
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (serviceLocks.get(key) === next) serviceLocks.delete(key);
+  }
+}
 
 async function main() {
   await initDb();
+  startMetricsCollector(30_000);
 
   const worker = new Worker(
     'deploy',
     async (job) => {
-      const { deploymentId, skipBuild } = job.data as { deploymentId: string; skipBuild?: boolean };
+      const { deploymentId, skipBuild, rollbackFromId } = job.data as {
+        deploymentId: string;
+        skipBuild?: boolean;
+        rollbackFromId?: string;
+      };
       console.log(`[worker] job ${job.id}: deploy ${deploymentId} skipBuild=${Boolean(skipBuild)}`);
 
-      let timer: NodeJS.Timeout | undefined;
-      let result: { ok: boolean; error?: string };
-      try {
-        result = await Promise.race([
-          performDeploy(deploymentId, Boolean(skipBuild)),
-          new Promise<{ ok: boolean; error: string }>((resolve) => {
-            timer = setTimeout(async () => {
-              try {
-                await query(
-                  `UPDATE deployments SET status = 'failed', error = $2, finished_at = now()
-                    WHERE id = $1 AND status IN ('queued','building','deploying')`,
-                  [deploymentId, `Deployment timed out after ${Math.round(DEPLOY_TIMEOUT_MS / 1000)}s`]
-                );
-              } catch {
-                /* ignore */
-              }
-              resolve({ ok: false, error: 'timeout' });
-            }, DEPLOY_TIMEOUT_MS);
-          }),
-        ]);
-      } catch (err: any) {
-        // performDeploy itself threw (e.g. a DB write rejected the error text).
-        // The deployment must not be left sitting on 'building'/'deploying'.
-        const message = err?.message ? String(err.message) : String(err);
-        result = { ok: false, error: message };
+      const depRow = await queryOne(
+        'SELECT service_id, environment_id FROM deployments WHERE id = $1',
+        [deploymentId]
+      );
+      const lockKey = depRow ? `${depRow.service_id}:${depRow.environment_id}` : deploymentId;
+
+      return withServiceLock(lockKey, async () => {
+        const ctrl = new AbortController();
+        const cancelSub = newRedis();
+        const cancelChannel = `rc:cancel:${deploymentId}`;
+        await cancelSub.subscribe(cancelChannel).catch(() => {});
+        cancelSub.on('message', () => {
+          ctrl.abort();
+        });
+
+        const timer = setTimeout(() => {
+          ctrl.abort();
+          void query(
+            `UPDATE deployments SET status = 'failed', error = $2, finished_at = now()
+              WHERE id = $1 AND status IN ('queued','building','deploying')`,
+            [deploymentId, `Deployment timed out after ${Math.round(DEPLOY_TIMEOUT_MS / 1000)}s`]
+          ).catch(() => {});
+        }, DEPLOY_TIMEOUT_MS);
+
+        let result: { ok: boolean; error?: string };
         try {
+          result = await performDeploy(deploymentId, Boolean(skipBuild), {
+            signal: ctrl.signal,
+            rollbackFromId,
+          });
+        } catch (err: any) {
+          const message = err?.message ? String(err.message) : String(err);
+          result = { ok: false, error: message };
           await query(
             `UPDATE deployments SET status = 'failed', error = $2, finished_at = now()
               WHERE id = $1 AND status IN ('queued','building','deploying')`,
             [deploymentId, message]
-          );
-        } catch {
-          await query(
-            `UPDATE deployments SET status = 'failed', finished_at = now()
-              WHERE id = $1 AND status IN ('queued','building','deploying')`,
-            [deploymentId]
           ).catch(() => undefined);
+        } finally {
+          clearTimeout(timer);
+          await cancelSub.unsubscribe(cancelChannel).catch(() => {});
+          await cancelSub.quit().catch(() => {});
         }
-      }
-      if (timer) clearTimeout(timer);
-      console.log(`[worker] job ${job.id} done:`, result.ok ? 'ok' : result.error);
-      return result;
+        console.log(`[worker] job ${job.id} done:`, result.ok ? 'ok' : result.error);
+        if (!result.ok) {
+          throw new Error(result.error || 'Deployment failed');
+        }
+        return result;
+      });
     },
-    { connection: newRedis(), concurrency: 2 }
+    { connection: newRedis(), concurrency: 3 }
   );
 
   worker.on('failed', (job, err) => {

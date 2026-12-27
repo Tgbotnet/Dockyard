@@ -5,15 +5,17 @@ import tarFs from 'tar-fs';
 import { Queue } from 'bullmq';
 import { config } from '../config.js';
 import { query, queryOne, pool } from '../db.js';
+import { decrypt } from './crypto.js';
+import { getEffectiveCloudflareIds, syncCloudflareDomain } from './cloudflare.js';
 import {
   docker,
   startContainer,
   removeServiceContainers,
   detectImagePort,
   pullImage,
-  getTraefikRouterNames,
   removeContainerById,
   stopContainerById,
+  RegistryAuth,
 } from './docker.js';
 import { publish, CHANNELS, newRedis } from './redis.js';
 import {
@@ -45,9 +47,72 @@ export function getDeployQueue(): Queue {
   return queue;
 }
 
-export async function enqueueDeploy(deploymentId: string, skipBuild = false) {
+function redactSecret(text: string, extraSecrets: string[] = []): string {
+  let out = text;
+  const secrets = [config.githubToken, ...extraSecrets].filter((s): s is string => Boolean(s && s.length >= 4));
+  for (const s of secrets) {
+    out = out.split(s).join('***');
+    const enc = encodeURIComponent(s);
+    if (enc !== s) out = out.split(enc).join('***');
+  }
+  return out;
+}
+
+function defaultGitUsername(repoUrl: string): string {
+  const lower = repoUrl.toLowerCase();
+  if (lower.includes('gitlab.')) return 'oauth2';
+  if (lower.includes('bitbucket.')) return 'x-token-auth';
+  return 'x-access-token';
+}
+
+function buildGitAuthArgs(repoUrl: string, username?: string | null, token?: string | null): {
+  gitConfigArgs: string[];
+  secrets: string[];
+} {
+  const secrets: string[] = [];
+  if (!/^https?:\/\//i.test(repoUrl) || repoUrl.includes('@')) {
+    return { gitConfigArgs: [], secrets };
+  }
+  const effectiveToken =
+    token?.trim() || (config.githubToken && /^https:\/\/github\.com\//i.test(repoUrl) ? config.githubToken : '');
+  if (!effectiveToken) return { gitConfigArgs: [], secrets };
+  const user = username?.trim() || defaultGitUsername(repoUrl);
+  const basic = Buffer.from(`${user}:${effectiveToken}`).toString('base64');
+  secrets.push(effectiveToken, basic);
+  return {
+    gitConfigArgs: ['-c', 'credential.helper=', '-c', `http.extraHeader=Authorization: Basic ${basic}`],
+    secrets,
+  };
+}
+
+function safeDecrypt(enc: string | null | undefined): string | null {
+  if (!enc) return null;
+  try {
+    return decrypt(enc) || null;
+  } catch {
+    return null;
+  }
+}
+
+function validateRepoUrl(repoUrl: string): void {
+  const trimmed = repoUrl.trim();
+  if (!trimmed) throw new Error('Repository URL is empty');
+  if (trimmed.startsWith('-')) throw new Error('Invalid repository URL');
+  const allowed =
+    /^https?:\/\/[^\s]+$/i.test(trimmed) ||
+    /^git@[a-zA-Z0-9._-]+:[a-zA-Z0-9._\-/]+(?:\.git)?$/.test(trimmed);
+  if (!allowed) {
+    throw new Error('Only http://, https://, and git@ repository URLs are allowed');
+  }
+}
+
+export async function enqueueDeploy(
+  deploymentId: string,
+  skipBuild = false,
+  rollbackFromId?: string
+) {
   const q = getDeployQueue();
-  await q.add('deploy', { deploymentId, skipBuild }, { jobId: deploymentId });
+  await q.add('deploy', { deploymentId, skipBuild, rollbackFromId }, { jobId: deploymentId });
 }
 
 export async function createDeployment(opts: {
@@ -55,15 +120,34 @@ export async function createDeployment(opts: {
   environmentId: string;
   imageTag?: string | null;
   skipBuild?: boolean;
+  rollbackFromId?: string;
 }) {
   const row = await queryOne(
     `INSERT INTO deployments (service_id, environment_id, status, image_tag)
      VALUES ($1, $2, 'queued', $3) RETURNING *`,
     [opts.serviceId, opts.environmentId, opts.imageTag ?? null]
   );
-  await enqueueDeploy(row.id, Boolean(opts.skipBuild));
-  await publish(CHANNELS.envEvents(opts.environmentId), JSON.stringify({ type: 'deployment' }));
+  await enqueueDeploy(row.id, Boolean(opts.skipBuild), opts.rollbackFromId);
+  await publish(CHANNELS.envEvents(opts.environmentId), JSON.stringify({ type: 'deployment', serviceId: opts.serviceId, status: 'queued', deploymentId: row.id }));
   return row;
+}
+
+export async function cancelDeployment(deploymentId: string): Promise<boolean> {
+  const dep = await queryOne('SELECT * FROM deployments WHERE id = $1', [deploymentId]);
+  if (!dep) return false;
+  if (!['queued', 'building', 'deploying'].includes(dep.status)) return false;
+  await query(
+    `UPDATE deployments SET status = 'stopped', error = 'Cancelled by user', finished_at = now()
+      WHERE id = $1 AND status IN ('queued','building','deploying')`,
+    [deploymentId]
+  );
+  // Best-effort abort signal via Redis for the worker process.
+  await publish(`rc:cancel:${deploymentId}`, 'cancel');
+  await publish(
+    CHANNELS.envEvents(dep.environment_id),
+    JSON.stringify({ type: 'deployment', serviceId: dep.service_id, status: 'stopped', deploymentId })
+  );
+  return true;
 }
 
 async function setStatus(deploymentId: string, status: string, extra: Record<string, any> = {}) {
@@ -77,10 +161,10 @@ async function setStatus(deploymentId: string, status: string, extra: Record<str
   await query(`UPDATE deployments SET ${sets.join(', ')} WHERE id = $1`, params);
 }
 
-function makeLogger(deploymentId: string): LogFn {
+function makeLogger(deploymentId: string, extraSecrets: string[] = []): LogFn {
   const channel = CHANNELS.buildLogs(deploymentId);
   return async (line: string) => {
-    const text = String(line).split(/\r?\n/).filter((l) => l.length > 0);
+    const text = redactSecret(String(line), extraSecrets).split(/\r?\n/).filter((l) => l.length > 0);
     for (const l of text) {
       const ts = new Date().toISOString();
       try {
@@ -99,10 +183,20 @@ function makeLogger(deploymentId: string): LogFn {
 function runStreaming(
   cmd: string,
   args: string[],
-  opts: { cwd?: string; env?: NodeJS.ProcessEnv; log: LogFn }
+  opts: { cwd?: string; env?: NodeJS.ProcessEnv; log: LogFn; signal?: AbortSignal }
 ): Promise<void> {
   return new Promise((resolve, reject) => {
+    if (opts.signal?.aborted) return reject(new Error('Deployment cancelled'));
     const child = spawn(cmd, args, { cwd: opts.cwd, env: opts.env || process.env });
+    const onAbort = () => {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        /* ignore */
+      }
+      reject(new Error('Deployment cancelled'));
+    };
+    opts.signal?.addEventListener('abort', onAbort, { once: true });
     let buffer = '';
     const onData = (chunk: Buffer) => {
       buffer += chunk.toString();
@@ -112,8 +206,13 @@ function runStreaming(
     };
     child.stdout.on('data', onData);
     child.stderr.on('data', onData);
-    child.on('error', (err) => reject(new Error(`Failed to start ${cmd}: ${err.message}`)));
+    child.on('error', (err) => {
+      opts.signal?.removeEventListener('abort', onAbort);
+      reject(new Error(`Failed to start ${cmd}: ${redactSecret(err.message)}`));
+    });
     child.on('close', (code) => {
+      opts.signal?.removeEventListener('abort', onAbort);
+      if (opts.signal?.aborted) return;
       if (buffer.trim()) void opts.log(buffer);
       if (code === 0) resolve();
       else reject(new Error(`${cmd} exited with code ${code}`));
@@ -121,32 +220,31 @@ function runStreaming(
   });
 }
 
-function cloneUrl(repoUrl: string): string {
-  if (
-    config.githubToken &&
-    /^https:\/\/github\.com\//i.test(repoUrl) &&
-    !repoUrl.includes('@')
-  ) {
-    return repoUrl.replace('https://', `https://x-access-token:${config.githubToken}@`);
-  }
-  return repoUrl;
-}
-
 async function cloneRepo(
   service: ServiceRow,
   dir: string,
-  log: LogFn
+  log: LogFn,
+  signal?: AbortSignal,
+  extraSecrets?: string[]
 ): Promise<{ sha: string; message: string }> {
-  await log(`Cloning ${service.repo_url} (branch ${service.branch || 'default'}) ...`);
-  const args = ['clone', '--depth', '1'];
-  if (service.branch) args.push('--branch', service.branch);
-  args.push(cloneUrl(service.repo_url!), dir);
-  await runStreaming('git', args, { log });
+  validateRepoUrl(service.repo_url || '');
+  const branch = service.branch?.trim();
+  if (branch && branch.startsWith('-')) throw new Error('Invalid branch name');
+  const gitToken = safeDecrypt(service.git_token_enc);
+  const { gitConfigArgs, secrets } = buildGitAuthArgs(service.repo_url!, service.git_username, gitToken);
+  if (extraSecrets) extraSecrets.push(...secrets);
+  const authNote = gitConfigArgs.length ? ' (with credentials)' : '';
+  await log(`Cloning ${service.repo_url} (branch ${branch || 'default'})${authNote} ...`);
+  const args = [...gitConfigArgs, 'clone', '--depth', '1'];
+  if (branch) args.push('--branch', branch);
+  args.push('--', service.repo_url!, dir);
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
+  await runStreaming('git', args, { log, signal, env });
   let sha = '';
   let message = '';
   try {
     sha = (
-      await fs.readFile(path.join(dir, '.git', 'refs', 'heads', service.branch || 'main'), 'utf8')
+      await fs.readFile(path.join(dir, '.git', 'refs', 'heads', branch || 'main'), 'utf8')
     ).trim();
   } catch {
     /* fallthrough to git command */
@@ -157,6 +255,7 @@ async function cloneRepo(
       log: (l) => {
         out.push(l);
       },
+      signal,
     });
     if (out[0]) sha = out[0].trim();
     if (out[1]) message = out[1].trim();
@@ -173,9 +272,13 @@ async function buildDockerfile(
   dockerfile: string,
   log: LogFn
 ): Promise<void> {
+  const resolved = path.resolve(dir, dockerfile);
+  if (!resolved.startsWith(path.resolve(dir) + path.sep) && resolved !== path.resolve(dir)) {
+    throw new Error('Dockerfile path escapes repository root');
+  }
   await log(`Building Dockerfile ${dockerfile} -> ${tag}`);
   const tar = tarFs.pack(dir, {
-    ignore: (name: string) => /(^|\/)(\.git|node_modules|\.next|dist)(\/|$)/.test(name),
+    ignore: (name: string) => /(^|\/)(\.git|node_modules)(\/|$)/.test(name),
   });
   const stream = await docker.buildImage(tar as any, {
     t: tag,
@@ -214,7 +317,10 @@ async function buildDockerfile(
  * Built-in zero-config Dockerfile generator. Used when Nixpacks is unavailable or fails
  * (for example in nested/restricted Docker sandboxes where the Nix store cannot be executed).
  */
-async function generateAutoDockerfile(dir: string): Promise<{ stack: string; dockerfile: string } | null> {
+async function generateAutoDockerfile(
+  dir: string,
+  service?: ServiceRow
+): Promise<{ stack: string; dockerfile: string } | null> {
   const exists = async (name: string) => {
     try {
       await fs.access(path.join(dir, name));
@@ -223,6 +329,8 @@ async function generateAutoDockerfile(dir: string): Promise<{ stack: string; doc
       return false;
     }
   };
+  const customBuild = service?.build_command?.trim();
+  const customStart = service?.start_command?.trim();
   const pkgPath = path.join(dir, 'package.json');
   if (await exists('package.json')) {
     let pkg: any = {};
@@ -240,10 +348,15 @@ async function generateAutoDockerfile(dir: string): Promise<{ stack: string; doc
       }
     }
     let cmd: string;
-    if (scripts.start) cmd = '["sh","-c","npm start"]';
+    if (customStart) cmd = JSON.stringify(['sh', '-c', customStart]);
+    else if (scripts.start) cmd = '["sh","-c","npm start"]';
     else if (entry) cmd = JSON.stringify(['node', entry]);
     else cmd = '["sh","-c","node index.js"]';
-    const buildStep = scripts.build ? ' && npm run build' : '';
+    const buildStep = customBuild
+      ? ` && ${customBuild}`
+      : scripts.build
+        ? ' && npm run build'
+        : '';
     const install = (await exists('package-lock.json'))
       ? 'RUN npm ci --no-audit --no-fund'
       : 'RUN npm install --no-audit --no-fund';
@@ -262,33 +375,36 @@ CMD ${cmd}
   if ((await exists('requirements.txt')) || (await exists('main.py')) || (await exists('app.py'))) {
     const hasReq = await exists('requirements.txt');
     const entry = (await exists('app.py')) ? 'app.py' : 'main.py';
+    const cmd = customStart ? JSON.stringify(['sh', '-c', customStart]) : JSON.stringify(['python', entry]);
     return {
       stack: 'python',
       dockerfile: `FROM python:3.12-slim
 WORKDIR /app
 COPY . .
-${hasReq ? 'RUN pip install --no-cache-dir -r requirements.txt' : ''}
+${hasReq ? 'RUN pip install --no-cache-dir -r requirements.txt' : ''}${customBuild ? `\nRUN ${customBuild}` : ''}
 ENV PORT=3000
 EXPOSE 3000
-CMD ["python", "${entry}"]
+CMD ${cmd}
 `,
     };
   }
   if (await exists('go.mod')) {
     const files = await fs.readdir(dir);
     const mainGo = files.includes('main.go') ? '.' : './cmd/server';
+    const buildCmd = customBuild || `go build -o /out/server ${mainGo}`;
+    const cmd = customStart ? JSON.stringify(['sh', '-c', customStart]) : '["/app/server"]';
     return {
       stack: 'go',
       dockerfile: `FROM golang:1.22-alpine AS build
 WORKDIR /src
 COPY . .
-RUN go build -o /out/server ${mainGo}
+RUN ${buildCmd}
 FROM alpine:3.20
 WORKDIR /app
 COPY --from=build /out/server /app/server
 ENV PORT=3000
 EXPOSE 3000
-CMD ["/app/server"]
+CMD ${cmd}
 `,
     };
   }
@@ -305,18 +421,25 @@ EXPOSE 3000
   return null;
 }
 
-async function autoBuild(dir: string, tag: string, service: ServiceRow, log: LogFn): Promise<void> {
+async function autoBuild(
+  dir: string,
+  tag: string,
+  service: ServiceRow,
+  log: LogFn,
+  signal?: AbortSignal
+): Promise<void> {
   const nixpacksDisabled = process.env.NIXPACKS_DISABLE === '1';
   if (!nixpacksDisabled) {
     try {
-      await buildNixpacks(dir, tag, service, log);
+      await buildNixpacks(dir, tag, service, log, signal);
       return;
     } catch (err: any) {
+      if (signal?.aborted) throw err;
       const first = String(err?.message || err).split('\n')[0];
       await log(`Nixpacks build failed: ${first}`);
     }
   }
-  const auto = await generateAutoDockerfile(dir);
+  const auto = await generateAutoDockerfile(dir, service);
   if (!auto) {
     throw new Error('Nixpacks build failed and no zero-config stack (Node, Python, Go, static) was detected');
   }
@@ -329,23 +452,141 @@ async function buildNixpacks(
   dir: string,
   tag: string,
   service: ServiceRow,
-  log: LogFn
+  log: LogFn,
+  signal?: AbortSignal
 ): Promise<void> {
   await log(`No Dockerfile found — building with Nixpacks -> ${tag}`);
   const env: NodeJS.ProcessEnv = { ...process.env, NIXPACKS_NO_CACHE: process.env.NIXPACKS_NO_CACHE || '1' };
   if (service.start_command) env.NIXPACKS_START_CMD = service.start_command;
   if (service.build_command) env.NIXPACKS_BUILD_CMD = service.build_command;
-  await runStreaming('nixpacks', ['build', dir, '--name', tag], { log, env });
+  await runStreaming('nixpacks', ['build', dir, '--name', tag], { log, env, signal });
   await log('Nixpacks image built.');
+}
+
+/**
+ * Inspect a cloned repo for Docker build/image definitions before falling back
+ * to Nixpacks / zero-config builders.
+ * Priority:
+ *  1) Explicit `service.dockerfile_path`
+ *  2) Root Dockerfile / Containerfile / Dockerfile.prod / Dockerfile.production
+ *  3) Common nested Dockerfiles (docker/, .docker/, deploy/, app/)
+ *  4) docker-compose.yml / compose.yml (`build:` Dockerfile or `image:` ref)
+ */
+async function detectRepoDockerSource(
+  buildDir: string,
+  service: ServiceRow
+): Promise<
+  | { kind: 'dockerfile'; dockerfile: string; contextDir: string; label: string }
+  | { kind: 'image'; image: string; label: string }
+  | null
+> {
+  const exists = async (rel: string) => {
+    try {
+      const stat = await fs.stat(path.join(buildDir, rel));
+      return stat.isFile();
+    } catch {
+      return false;
+    }
+  };
+
+  const explicit = service.dockerfile_path?.trim();
+  if (explicit) {
+    return {
+      kind: 'dockerfile',
+      dockerfile: explicit,
+      contextDir: buildDir,
+      label: `configured Dockerfile (${explicit})`,
+    };
+  }
+
+  for (const candidate of [
+    'Dockerfile',
+    'dockerfile',
+    'Containerfile',
+    'Dockerfile.prod',
+    'Dockerfile.production',
+    'docker/Dockerfile',
+    '.docker/Dockerfile',
+    'deploy/Dockerfile',
+    'app/Dockerfile',
+  ]) {
+    if (await exists(candidate)) {
+      return {
+        kind: 'dockerfile',
+        dockerfile: candidate,
+        contextDir: buildDir,
+        label: `Dockerfile (${candidate})`,
+      };
+    }
+  }
+
+  // Check Compose files for either a `build:` Dockerfile or a prebuilt `image:` reference.
+  for (const composeFile of [
+    'docker-compose.yml',
+    'docker-compose.yaml',
+    'compose.yml',
+    'compose.yaml',
+  ]) {
+    if (!(await exists(composeFile))) continue;
+    const raw = await fs.readFile(path.join(buildDir, composeFile), 'utf8').catch(() => '');
+    if (!raw) continue;
+    const lines = raw.split(/\r?\n/);
+    const buildCtxMatch = raw.match(/^\s{4,8}context:\s*['"]?([^\s'"#]+)['"]?\s*$/m);
+    const buildSimpleMatch = raw.match(/^\s{4,6}build:\s*['"]?([^\s'"#]+)['"]?\s*$/m);
+    const buildDfMatch = raw.match(/^\s{4,8}dockerfile:\s*['"]?([^\s'"#]+)['"]?\s*$/m);
+
+    if (buildCtxMatch || buildSimpleMatch || buildDfMatch) {
+      const relCtx = (buildCtxMatch?.[1] || buildSimpleMatch?.[1] || '.').trim();
+      const ctxDir = path.resolve(buildDir, relCtx);
+      const safeCtx =
+        ctxDir.startsWith(path.resolve(buildDir) + path.sep) || ctxDir === path.resolve(buildDir)
+          ? ctxDir
+          : buildDir;
+      const dfRel = (buildDfMatch?.[1] || 'Dockerfile').trim();
+      if (await exists(path.relative(buildDir, path.join(safeCtx, dfRel)))) {
+        return {
+          kind: 'dockerfile',
+          dockerfile: dfRel,
+          contextDir: safeCtx,
+          label: `Dockerfile from ${composeFile} (${path.relative(buildDir, path.join(safeCtx, dfRel))})`,
+        };
+      }
+    }
+
+    // Look for a primary app `image:` line (skip infrastructure DB/cache images when possible).
+    const images: string[] = [];
+    for (const l of lines) {
+      const m = l.match(/^\s{4,8}image:\s*['"]?([^\s'"#]+)['"]?\s*$/);
+      if (m?.[1] && !m[1].includes('${')) images.push(m[1].trim());
+    }
+    const nonInfra = images.find(
+      (img) => !/^(postgres|redis|mysql|mariadb|mongo|valkey|rabbitmq|memcached|traefik|nginx-proxy|caddy)(:|\/|$)/i.test(img)
+    );
+    const picked = nonInfra || images[0];
+    if (picked) {
+      return {
+        kind: 'image',
+        image: picked,
+        label: `Docker image from ${composeFile} (${picked})`,
+      };
+    }
+  }
+
+  return null;
 }
 
 export async function performDeploy(
   deploymentId: string,
-  skipBuild: boolean
+  skipBuild: boolean,
+  opts: { signal?: AbortSignal; rollbackFromId?: string } = {}
 ): Promise<{ ok: boolean; error?: string }> {
-  const log = makeLogger(deploymentId);
+  const extraSecrets: string[] = [];
+  const log = makeLogger(deploymentId, extraSecrets);
   const dep = await queryOne('SELECT * FROM deployments WHERE id = $1', [deploymentId]);
   if (!dep) return { ok: false, error: 'Deployment not found' };
+  if (dep.status === 'stopped' && dep.error === 'Cancelled by user') {
+    return { ok: false, error: 'cancelled' };
+  }
 
   const service = await queryOne<ServiceRow>('SELECT * FROM services WHERE id = $1', [
     dep.service_id,
@@ -409,30 +650,34 @@ export async function performDeploy(
       await fs.mkdir(buildDir, { recursive: true });
 
       if (!service.repo_url) throw new Error('No repository URL configured');
-      const commit = await cloneRepo(service, buildDir, log);
+      const commit = await cloneRepo(service, buildDir, log, opts.signal, extraSecrets);
       await query('UPDATE deployments SET commit_sha = $2, commit_message = $3 WHERE id = $1', [
         deploymentId,
         commit.sha || null,
         commit.message || null,
       ]);
 
-      let dockerfile: string | null = service.dockerfile_path?.trim() || null;
-      if (!dockerfile) {
-        for (const candidate of ['Dockerfile', 'dockerfile']) {
-          try {
-            await fs.access(path.join(buildDir, candidate));
-            dockerfile = candidate;
-            break;
-          } catch {
-            /* keep looking */
-          }
-        }
-      }
-
-      if (dockerfile) {
-        await buildDockerfile(buildDir, imageTag, dockerfile, log);
+      const dockerSource = await detectRepoDockerSource(buildDir, service);
+      if (dockerSource?.kind === 'dockerfile') {
+        await log(`Detected ${dockerSource.label} — building with Docker`);
+        await buildDockerfile(dockerSource.contextDir, imageTag, dockerSource.dockerfile, log);
+      } else if (dockerSource?.kind === 'image') {
+        const registryPassword = safeDecrypt(service.registry_password_enc);
+        const auth: RegistryAuth | undefined =
+          registryPassword || service.registry_username
+            ? {
+                serveraddress: service.registry_server || undefined,
+                username: service.registry_username || undefined,
+                password: registryPassword || undefined,
+              }
+            : undefined;
+        if (registryPassword) extraSecrets.push(registryPassword);
+        await log(`Detected ${dockerSource.label} — pulling Docker image instead of building`);
+        imageTag = dockerSource.image;
+        await pullImage(imageTag, log, auth);
       } else {
-        await autoBuild(buildDir, imageTag, service, log);
+        await log('No Dockerfile or Docker image detected — building with Nixpacks / zero-config builder');
+        await autoBuild(buildDir, imageTag, service, log, opts.signal);
       }
       await query('UPDATE deployments SET image_tag = $2 WHERE id = $1', [deploymentId, imageTag]);
     } else if (service.source_type === 'image' || !imageTag) {
@@ -444,8 +689,18 @@ export async function performDeploy(
           throw new Error(`Image ${imageTag} is not available locally`);
         });
       } else {
-        await log(`Pulling image ${imageTag} ...`);
-        await pullImage(imageTag, log);
+        const registryPassword = safeDecrypt(service.registry_password_enc);
+        const auth: RegistryAuth | undefined =
+          registryPassword || service.registry_username
+            ? {
+                serveraddress: service.registry_server || undefined,
+                username: service.registry_username || undefined,
+                password: registryPassword || undefined,
+              }
+            : undefined;
+        if (registryPassword) extraSecrets.push(registryPassword);
+        await log(`Pulling image ${imageTag}${auth ? ' (with registry credentials)' : ''} ...`);
+        await pullImage(imageTag, log, auth);
       }
     } else {
       // rollback / skipBuild for a repo service: the previous image tag must exist locally
@@ -458,7 +713,53 @@ export async function performDeploy(
     if (!imageTag) throw new Error('No image tag produced');
 
     const imagePort = await detectImagePort(imageTag);
-    const port = detectPort(service, imagePort);
+    // Peek at raw service PORT var so if the user set PORT in Variables without
+    // setting the Settings Port field, we respect it instead of overwriting with 3000.
+    const { getRawVariables } = await import('./vars.js');
+    const rawVarsPeek = await getRawVariables(environment.id).catch(() => ({
+      shared: {} as Record<string, string>,
+      services: {} as Record<string, Record<string, string>>,
+    }));
+    const rawPortStr = rawVarsPeek.services?.[service.name]?.PORT || rawVarsPeek.shared?.PORT || '';
+    const envPortNum = /^\d+$/.test(rawPortStr.trim()) ? Number(rawPortStr.trim()) : null;
+    const validEnvPort = envPortNum && envPortNum >= 1 && envPortNum <= 65535 ? envPortNum : null;
+
+    const port =
+      service.port && service.port > 0
+        ? service.port
+        : validEnvPort
+          ? validEnvPort
+          : detectPort(service, imagePort);
+
+    // Keep deployment and service port in sync so UI, internalUrl, and Traefik always match.
+    await query('UPDATE deployments SET port = $2 WHERE id = $1', [deploymentId, port]).catch(() => {});
+    if (!service.port || service.port <= 0) {
+      await query('UPDATE services SET port = $2, updated_at = now() WHERE id = $1', [service.id, port]).catch(() => {});
+      service.port = port;
+    }
+
+    // Keep any custom Cloudflare domains synced for this service when CF API is configured.
+    if (service.public_networking && getEffectiveCloudflareIds().configured) {
+      const cfDomains = await query<{ id: string; host: string; cf_synced: boolean; is_generated: boolean }>(
+        `SELECT id, host, cf_synced, is_generated FROM domains
+          WHERE service_id = $1 AND environment_id = $2 AND (cf_synced = true OR is_generated = false)`,
+        [service.id, environment.id]
+      ).catch(() => []);
+      for (const dom of cfDomains) {
+        const res = await syncCloudflareDomain(dom.host, { servicePort: port });
+        await query(
+          `UPDATE domains
+              SET cf_synced = $2,
+                  cf_zone_id = COALESCE($3, cf_zone_id),
+                  cf_record_id = COALESCE($4, cf_record_id),
+                  cf_sync_error = $5,
+                  cf_synced_at = CASE WHEN $2 THEN now() ELSE cf_synced_at END
+            WHERE id = $1`,
+          [dom.id, res.ok, res.zoneId || null, res.recordId || null, res.ok ? null : res.error || 'Sync failed']
+        ).catch(() => {});
+        if (res.ok) await log(`Synced Cloudflare domain ${dom.host} (service port :${port})`);
+      }
+    }
 
     // Environment: every service in the project, ports, domains for this environment.
     const allServices = await query<ServiceRow>(
@@ -558,23 +859,25 @@ export async function performDeploy(
     let started: Awaited<ReturnType<typeof startContainer>>;
     try {
       started = await startContainer(
-      {
-        projectId: project.id,
-        serviceId: service.id,
-        environmentId: environment.id,
-        deploymentId,
-        serviceName: normalizeName(service.name),
-        image: imageTag,
-        env: resolvedEnv,
-        port,
-        publicNetworking: service.public_networking,
-        checkType: service.check_type,
-        healthcheckPath: service.healthcheck_path || '/',
-        cpuLimit: service.cpu_limit ? Number(service.cpu_limit) : null,
-        memoryLimitMb: service.memory_limit,
-        volumes: volumes.map((v) => ({ dockerName: v.docker_name, mountPath: v.mount_path })),
-        domains,
-      },
+        {
+          projectId: project.id,
+          serviceId: service.id,
+          environmentId: environment.id,
+          deploymentId,
+          serviceName: normalizeName(service.name),
+          image: imageTag,
+          env: resolvedEnv,
+          port,
+          publicNetworking: service.public_networking,
+          checkType: service.check_type,
+          healthcheckPath: service.healthcheck_path || '/',
+          cpuLimit: service.cpu_limit ? Number(service.cpu_limit) : null,
+          memoryLimitMb: service.memory_limit,
+          volumes: volumes.map((v) => ({ dockerName: v.docker_name, mountPath: v.mount_path })),
+          domains,
+          cmdOverride: service.start_command?.trim() || null,
+          restartPolicy: (service as any).restart_policy || 'unless-stopped',
+        },
         log,
         90000
       );
@@ -593,18 +896,24 @@ export async function performDeploy(
       throw err;
     }
 
-    // The new container is healthy: remove the containers it replaced (by their
-    // own container ids, never by service label, so a concurrent deployment is
-    // not killed by mistake) and activate this deployment in one transaction, so
-    // there is never a moment with two active rows or none.
-    for (const prev of previous) {
-      if (prev.container_id && prev.container_id !== started.containerId) {
-        await removeContainerById(prev.container_id);
+    if (opts.signal?.aborted) {
+      await removeContainerById(started.containerId);
+      for (const prev of previous) {
+        if (prev.container_id) await docker.getContainer(prev.container_id).start().catch(() => {});
       }
+      throw new Error('Deployment cancelled');
     }
+
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+      if (opts.rollbackFromId) {
+        await client.query(
+          `UPDATE deployments SET status = 'rolled_back', finished_at = now()
+            WHERE id = $1 AND status = 'active'`,
+          [opts.rollbackFromId]
+        );
+      }
       await client.query(
         `UPDATE deployments SET status = 'stopped', finished_at = now()
           WHERE service_id = $1 AND environment_id = $2 AND status = 'active' AND id <> $3`,
@@ -619,9 +928,16 @@ export async function performDeploy(
       await client.query('COMMIT');
     } catch (err) {
       await client.query('ROLLBACK').catch(() => {});
+      await removeContainerById(started.containerId);
       throw err;
     } finally {
       client.release();
+    }
+
+    for (const prev of previous) {
+      if (prev.container_id && prev.container_id !== started.containerId) {
+        await removeContainerById(prev.container_id);
+      }
     }
 
     if (started.hostPort) {
@@ -636,19 +952,18 @@ export async function performDeploy(
     await log(`Deployment active. Container: ${started.containerName}`);
     return { ok: true };
   } catch (err: any) {
-    const message = err?.message ? String(err.message) : String(err);
+    const message = redactSecret(err?.message ? String(err.message) : String(err), extraSecrets);
     await log(`ERROR: ${message}`);
-    await setStatus(deploymentId, 'failed', {
+    await setStatus(deploymentId, opts.signal?.aborted ? 'stopped' : 'failed', {
       error: message,
       finished_at: new Date(),
     });
-    await broadcast('failed');
+    await broadcast(opts.signal?.aborted ? 'stopped' : 'failed');
     return { ok: false, error: message };
   } finally {
     if (buildDir) {
       await fs.rm(buildDir, { recursive: true, force: true }).catch(() => {});
     }
-    void getTraefikRouterNames;
   }
 }
 
@@ -703,18 +1018,18 @@ export async function rollbackTo(deploymentId: string) {
   if (!target) throw new Error('Deployment not found');
   if (!target.image_tag) throw new Error('That deployment has no image (it never built successfully)');
   const latestActive = await queryOne(
-    `SELECT * FROM deployments WHERE service_id = $1 AND environment_id = $2 AND status = 'active'`,
+    `SELECT id FROM deployments WHERE service_id = $1 AND environment_id = $2 AND status = 'active'`,
     [target.service_id, target.environment_id]
   );
+  // Only mark the previous active deployment as rolled_back atomically once the
+  // replacement passes health checks — keeps the old container live if rollback fails.
   const dep = await createDeployment({
     serviceId: target.service_id,
     environmentId: target.environment_id,
     imageTag: target.image_tag,
     skipBuild: true,
+    rollbackFromId: latestActive?.id,
   });
-  if (latestActive) {
-    await query(`UPDATE deployments SET status = 'rolled_back' WHERE id = $1`, [latestActive.id]);
-  }
   return dep;
 }
 

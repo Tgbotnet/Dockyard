@@ -1,179 +1,296 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Activity, CheckCircle2, Clock, Loader2, Moon, XCircle } from 'lucide-react';
-import { api, timeAgo } from '../api';
+import {
+  CheckCircle2,
+  KeyRound,
+  RefreshCw,
+  Search,
+  Shield,
+  Terminal,
+  XCircle,
+} from 'lucide-react';
+import { api, statusStyle, timeAgo } from '../api';
+import { useAuth } from '../context/AuthContext';
+import { useVisibilityPolling } from '../hooks/useVisibilityPolling';
 import Sidebar, { MobileTopBar } from '../components/Sidebar';
-import type { Project } from '../types';
 
 interface ActivityRow {
   id: string;
-  kind: string;
+  kind: 'deployment' | 'audit' | 'login';
   at: string;
+  created_at?: string | null;
+  started_at?: string | null;
+  finished_at?: string | null;
   project_id: string | null;
   project_name: string | null;
   service_id: string | null;
   service_name: string | null;
+  environment_id: string | null;
   environment_name: string | null;
-  status: string | null;
+  status: string;
   detail: string | null;
 }
 
-const STATUS_ICON: Record<string, { icon: React.ReactNode; cls: string }> = {
-  active: { icon: <CheckCircle2 size={14} />, cls: 'text-ok-400' },
-  failed: { icon: <XCircle size={14} />, cls: 'text-err-400' },
-  crashed: { icon: <XCircle size={14} />, cls: 'text-err-400' },
-  building: { icon: <Loader2 size={14} />, cls: 'spin-slow text-info-400' },
-  deploying: { icon: <Loader2 size={14} />, cls: 'spin-slow text-info-400' },
-  queued: { icon: <Loader2 size={14} />, cls: 'spin-slow text-info-400' },
-  stopped: { icon: <Moon size={14} />, cls: 'text-warn-400' },
-  rolled_back: { icon: <Clock size={14} />, cls: 'text-brand-400' },
-};
+function duration(start?: string | null, end?: string | null): string | null {
+  if (!start || !end) return null;
+  const ms = new Date(end).getTime() - new Date(start).getTime();
+  if (!Number.isFinite(ms) || ms < 0) return null;
+  if (ms < 1000) return `${ms}ms`;
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s}s`;
+  return `${Math.floor(s / 60)}m ${s % 60}s`;
+}
 
-export default function ActivityPage({ onLogout }: { onLogout: () => void }) {
+export default function ActivityPage() {
   const navigate = useNavigate();
+  const { projects } = useAuth();
   const [rows, setRows] = useState<ActivityRow[]>([]);
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [me, setMe] = useState<{ user: string; lastLogin: { username: string; at: string } | null } | null>(null);
-  const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
-  const [filter, setFilter] = useState<'all' | 'active' | 'failed'>('all');
+  const [kindFilter, setKindFilter] = useState<'all' | 'deployment' | 'audit' | 'login'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'failed'>('all');
+  const [projectId, setProjectId] = useState('');
+  const [search, setSearch] = useState('');
   const [menuOpen, setMenuOpen] = useState(false);
 
   const load = useCallback(async () => {
     try {
-      setRows(await api<ActivityRow[]>('/activity?limit=100'));
-      setError('');
-    } catch (err: any) {
-      setError(err.message);
+      const qs = new URLSearchParams({ limit: '120', type: kindFilter });
+      if (projectId) qs.set('projectId', projectId);
+      const data = await api<ActivityRow[]>(`/activity?${qs.toString()}`);
+      setRows(data);
+    } catch {
+      /* ignore */
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [kindFilter, projectId]);
 
   useEffect(() => {
     void load();
-    const t = setInterval(load, 5000);
-    return () => clearInterval(t);
   }, [load]);
 
-  useEffect(() => {
-    api<Project[]>('/projects').then(setProjects).catch(() => {});
-    api('/auth/me').then(setMe).catch(() => {});
-  }, []);
+  useVisibilityPolling(load, 6000, true);
 
-  const visible =
-    filter === 'all'
-      ? rows
-      : filter === 'active'
-        ? rows.filter((r) => r.status === 'active')
-        : rows.filter((r) => r.status === 'failed' || r.status === 'crashed');
-
-  async function logout() {
-    try {
-      await api('/auth/logout', { method: 'POST' });
-    } catch {
-      /* ignore */
-    }
-    onLogout();
-  }
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return rows.filter((r) => {
+      if (statusFilter === 'active' && r.status !== 'active') return false;
+      if (
+        statusFilter === 'failed' &&
+        !['failed', 'crashed', 'login_failed'].includes(r.status)
+      ) {
+        return false;
+      }
+      if (
+        q &&
+        !`${r.service_name || ''} ${r.project_name || ''} ${r.status || ''} ${r.detail || ''}`
+          .toLowerCase()
+          .includes(q)
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [rows, statusFilter, search]);
 
   return (
-    <div className="flex h-full overflow-hidden bg-ink-900">
-      <Sidebar
-        active="activity"
-        projects={projects}
-        me={me}
-        onNewProject={() => navigate('/')}
-        onLogout={logout}
-        mobileOpen={menuOpen}
-        onMobileClose={() => setMenuOpen(false)}
-      />
-      <main className="relative flex flex-1 flex-col overflow-hidden">
-        <MobileTopBar onMenu={() => setMenuOpen(true)} />
-        <div className="relative flex-1 overflow-y-auto">
-          <div className="nebula" />
-          <div className="relative mx-auto max-w-[1100px] px-4 py-5 sm:px-6 sm:py-7 lg:px-8 lg:py-8">
-            <div className="animate-fade-in flex flex-wrap items-center justify-between gap-3">
+    <div className="flex h-full text-ink-100">
+      <Sidebar mobileOpen={menuOpen} onMobileClose={() => setMenuOpen(false)} />
+
+      <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
+        <MobileTopBar title="Activity" onMenu={() => setMenuOpen(true)} />
+
+        <div className="page-enter relative flex-1 overflow-y-auto px-4 pb-28 pt-5 sm:px-8 sm:py-8 md:pb-8">
+          <div className="mx-auto max-w-[1160px]">
+            <div className="flex flex-wrap items-end justify-between gap-4">
               <div>
-                <h1 className="font-display text-[24px] font-semibold leading-[1.12] tracking-[-0.02em] text-ink-100 sm:text-[28px]">
-                  Activity
+                <h1 className="font-display text-[28px] font-semibold tracking-[-0.025em] text-ink-100 sm:text-[32px]">
+                  Activity &amp; Audit
                 </h1>
-                <p className="mt-1.5 text-[12px] text-ink-400">
-                  Every deployment across every project, newest first.
+                <p className="mt-1 text-[13px] text-ink-400">
+                  Unified feed of deployments, configuration changes, and admin sign-ins across every project.
                 </p>
               </div>
-              <div className="flex rounded-md border border-ink-700 bg-ink-850 p-0.5 text-[11px]">
-                {(['all', 'active', 'failed'] as const).map((f) => (
+              <button
+                onClick={() => void load()}
+                className="inline-flex h-9 items-center gap-1.5 rounded-[9px] border border-ink-700 bg-ink-850 px-3 text-[12px] text-ink-200 hover:bg-ink-800"
+              >
+                <RefreshCw className="h-3.5 w-3.5" /> Refresh
+              </button>
+            </div>
+
+            {/* Filters */}
+            <div className="mt-5 flex flex-wrap items-center gap-2">
+              <div className="flex rounded-[9px] border border-ink-700 bg-ink-950 p-0.5 text-[11.5px]">
+                {(
+                  [
+                    ['all', 'All events'],
+                    ['deployment', 'Deployments'],
+                    ['audit', 'Audit'],
+                    ['login', 'Logins'],
+                  ] as const
+                ).map(([v, label]) => (
                   <button
-                    key={f}
-                    onClick={() => setFilter(f)}
-                    className={`rounded px-2.5 py-1 capitalize transition-colors duration-150 ${
-                      filter === f ? 'bg-ink-750 text-ink-100' : 'text-ink-400 hover:text-ink-100'
+                    key={v}
+                    onClick={() => setKindFilter(v)}
+                    className={`rounded-[7px] px-2.5 py-1 font-medium transition ${
+                      kindFilter === v ? 'bg-ink-100 text-ink-950 font-semibold' : 'text-ink-400 hover:text-ink-100'
                     }`}
                   >
-                    {f}
+                    {label}
                   </button>
                 ))}
               </div>
-            </div>
-
-            {error && (
-              <div className="animate-pop-in mt-4 rounded-lg border border-err-400/30 bg-err-950 px-3.5 py-2.5 text-[13px] text-err-300">
-                {error}
-              </div>
-            )}
-
-            {loading ? (
-              <div className="mt-6 space-y-2">
-                {[0, 1, 2, 3].map((i) => (
-                  <div key={i} className="rounded-[10px] border border-ink-700 bg-ink-850 p-4">
-                    <div className="skeleton h-3 w-40 rounded" />
-                    <div className="skeleton mt-2 h-3 w-64 rounded" />
-                  </div>
+              <div className="flex rounded-[9px] border border-ink-700 bg-ink-950 p-0.5 text-[11.5px]">
+                {(
+                  [
+                    ['all', 'Any status'],
+                    ['active', 'Active'],
+                    ['failed', 'Failed'],
+                  ] as const
+                ).map(([v, label]) => (
+                  <button
+                    key={v}
+                    onClick={() => setStatusFilter(v)}
+                    className={`rounded-[7px] px-2.5 py-1 font-medium transition ${
+                      statusFilter === v ? 'bg-ink-750 text-ink-100' : 'text-ink-500 hover:text-ink-200'
+                    }`}
+                  >
+                    {label}
+                  </button>
                 ))}
               </div>
-            ) : visible.length === 0 ? (
-              <div className="relative mt-8 overflow-hidden rounded-[14px] border border-dashed border-ink-700 py-16 text-center">
-                <div className="canvas-dots opacity-60" />
-                <div className="relative flex flex-col items-center">
-                  <div className="node-card flex h-12 w-12 items-center justify-center rounded-xl border border-ink-700 bg-ink-850 text-brand-300">
-                    <Activity size={20} />
-                  </div>
-                  <div className="mt-4 text-[15px] font-semibold text-ink-100">No activity to show</div>
-                  <p className="mt-1 max-w-sm text-[12px] leading-5 text-ink-400">
-                    Deploy a service and its deployment history appears here.
-                  </p>
+              <select
+                value={projectId}
+                onChange={(e) => setProjectId(e.target.value)}
+                className="h-8 rounded-[8px] border border-ink-700 bg-ink-850 px-2.5 text-[11.5px] text-ink-300"
+              >
+                <option value="">All projects</option>
+                {projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+              <div className="relative min-w-[180px] flex-1 sm:max-w-[260px]">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-500" />
+                <input
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Search events…"
+                  className="h-8 w-full rounded-[8px] border border-ink-700 bg-ink-850 pl-8 pr-2.5 text-[12px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+                />
+              </div>
+            </div>
+
+            {/* Feed */}
+            <div className="mt-5 space-y-2">
+              {loading ? (
+                [0, 1, 2, 3].map((i) => (
+                  <div key={i} className="skeleton h-[68px] rounded-[12px] border border-ink-700" />
+                ))
+              ) : filtered.length === 0 ? (
+                <div className="rounded-[14px] border border-dashed border-ink-700 py-14 text-center text-[13px] text-ink-500">
+                  No activity events match the selected filters.
                 </div>
-              </div>
-            ) : (
-              <div className="stagger mt-6 overflow-hidden rounded-[14px] border border-ink-700 bg-ink-850">
-                {visible.map((r, idx) => {
-                  const st = STATUS_ICON[r.status || ''] || { icon: <Clock size={14} />, cls: 'text-ink-400' };
+              ) : (
+                filtered.map((r) => {
+                  const isDeploy = r.kind === 'deployment';
+                  const isLogin = r.kind === 'login';
+                  const st = statusStyle(r.status);
+                  const dur = isDeploy ? duration(r.started_at, r.finished_at) : null;
+                  const canOpen = Boolean(r.project_id);
+
                   return (
-                    <button
-                      key={r.id}
-                      onClick={() => r.project_id && navigate(`/projects/${r.project_id}`)}
-                      style={{ animationDelay: `${Math.min(idx, 8) * 30}ms` }}
-                      className="group flex w-full items-center gap-3 border-b border-ink-800 px-4 py-3 text-left transition-colors duration-150 last:border-b-0 hover:bg-ink-800/60"
+                    <div
+                      key={`${r.kind}-${r.id}`}
+                      onClick={() => {
+                        if (!canOpen) return;
+                        const qs = new URLSearchParams();
+                        if (r.environment_id) qs.set('env', r.environment_id);
+                        if (r.service_id && isDeploy) {
+                          qs.set('service', r.service_id);
+                          qs.set('tab', 'deployments');
+                        }
+                        navigate(`/projects/${r.project_id}${qs.toString() ? `?${qs}` : ''}`);
+                      }}
+                      className={`flex items-center justify-between gap-3 rounded-[12px] border border-ink-700 bg-ink-850 px-4 py-3 transition ${
+                        canOpen ? 'cursor-pointer hover:border-brand-400/40 hover:bg-ink-800/90' : ''
+                      }`}
                     >
-                      <span className={`shrink-0 ${st.cls}`}>{st.icon}</span>
-                      <span className="min-w-0 flex-1">
-                        <span className="flex items-baseline gap-2">
-                          <span className="truncate text-[13px] font-medium text-ink-100">{r.service_name}</span>
-                          <span className="truncate text-[12px] text-ink-500">
-                            {r.project_name} · {r.environment_name}
-                          </span>
+                      <div className="flex min-w-0 items-center gap-3">
+                        <span
+                          className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-[9px] border ${
+                            isLogin
+                              ? r.status === 'login_ok'
+                                ? 'border-ok-900 bg-ok-950 text-ok-300'
+                                : 'border-err-400/30 bg-err-950 text-err-300'
+                              : isDeploy
+                                ? `${st.border} ${st.bg} ${st.text}`
+                                : 'border-brand-400/25 bg-brand-50 text-brand-300'
+                          }`}
+                        >
+                          {isLogin ? (
+                            r.status === 'login_ok' ? (
+                              <CheckCircle2 className="h-4 w-4" />
+                            ) : (
+                              <XCircle className="h-4 w-4" />
+                            )
+                          ) : isDeploy ? (
+                            <Terminal className="h-4 w-4" />
+                          ) : r.status.includes('var') ? (
+                            <KeyRound className="h-4 w-4" />
+                          ) : (
+                            <Shield className="h-4 w-4" />
+                          )}
                         </span>
-                        <span className="mt-0.5 block truncate text-[12px] text-ink-400">
-                          {r.detail || `Deployment ${r.status}`}
-                        </span>
-                      </span>
-                      <span className="shrink-0 text-[11px] tabular-nums text-ink-500">{timeAgo(r.at)}</span>
-                    </button>
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                            <span className="text-[13px] font-semibold text-ink-100">
+                              {r.service_name || r.project_name || r.status}
+                            </span>
+                            {r.project_name && (
+                              <span className="text-[11.5px] text-ink-500">
+                                {r.project_name}
+                                {r.environment_name ? ` · ${r.environment_name}` : ''}
+                              </span>
+                            )}
+                            <span
+                              className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${
+                                isDeploy
+                                  ? `${st.bg} ${st.text} ${st.border}`
+                                  : isLogin
+                                    ? r.status === 'login_ok'
+                                      ? 'border-ok-900 bg-ok-950 text-ok-300'
+                                      : 'border-err-400/30 bg-err-950 text-err-300'
+                                    : 'border-ink-700 bg-ink-800 text-ink-300'
+                              }`}
+                            >
+                              {isLogin ? (r.status === 'login_ok' ? 'Login OK' : 'Login failed') : r.status}
+                            </span>
+                          </div>
+                          {r.detail && (
+                            <p className="mt-0.5 truncate font-mono text-[11px] text-ink-500">
+                              {r.detail}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                      <div className="shrink-0 text-right">
+                        <div className="text-[11.5px] text-ink-400 tabular-nums">
+                          {timeAgo(r.at)}
+                        </div>
+                        {dur && (
+                          <div className="font-mono text-[10px] text-ink-500 tabular-nums">
+                            {dur}
+                          </div>
+                        )}
+                      </div>
+                    </div>
                   );
-                })}
-              </div>
-            )}
+                })
+              )}
+            </div>
           </div>
         </div>
       </main>

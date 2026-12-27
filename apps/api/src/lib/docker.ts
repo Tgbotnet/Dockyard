@@ -26,6 +26,7 @@ export interface RunSpec {
   volumes: VolumeMount[];
   domains: string[];
   cmdOverride?: string | null;
+  restartPolicy?: string | null;
 }
 
 export interface StartedContainer {
@@ -97,11 +98,75 @@ export async function ensureVolume(dockerName: string): Promise<void> {
 }
 
 export async function removeVolume(dockerName: string): Promise<void> {
+  await docker.getVolume(dockerName).remove();
+}
+
+export async function removeNetworkSafely(networkName: string): Promise<void> {
   try {
-    await docker.getVolume(dockerName).remove();
+    const net = docker.getNetwork(networkName);
+    try {
+      const info = await net.inspect();
+      const containers = Object.keys(info.Containers || {});
+      for (const cid of containers) {
+        await net.disconnect({ Container: cid, Force: true }).catch(() => {});
+      }
+    } catch {
+      /* ignore inspect error */
+    }
+    await net.remove();
   } catch {
-    /* volume may still be attached or already gone */
+    /* network may already be gone */
   }
+}
+
+export async function getSystemDiskUsage() {
+  const [df, containers, images, volumes, networks] = await Promise.all([
+    docker.df().catch(() => null),
+    docker.listContainers({ all: true }).catch(() => []),
+    docker.listImages().catch(() => []),
+    docker.listVolumes().catch(() => ({ Volumes: [] })),
+    docker.listNetworks().catch(() => []),
+  ]);
+  const managedContainers = containers.filter((c) => c.Labels?.['railclone.managed'] === 'true');
+  const runningContainers = containers.filter((c) => c.State === 'running');
+  const totalImageBytes = (df?.Images || []).reduce((acc: number, img: any) => acc + (img.Size || 0), 0);
+  const reclaimableImageBytes = (df?.Images || [])
+    .filter((img: any) => (img.Containers || 0) === 0)
+    .reduce((acc: number, img: any) => acc + (img.Size || 0), 0);
+  const totalContainerBytes = (df?.Containers || []).reduce(
+    (acc: number, c: any) => acc + (c.SizeRw || 0),
+    0
+  );
+  const totalVolumeBytes = (df?.Volumes || []).reduce(
+    (acc: number, v: any) => acc + (v.UsageData?.Size > 0 ? v.UsageData.Size : 0),
+    0
+  );
+  const buildCacheBytes = (df?.BuildCache || []).reduce(
+    (acc: number, b: any) => acc + (b.Size || 0),
+    0
+  );
+  return {
+    containers: {
+      total: containers.length,
+      running: runningContainers.length,
+      managed: managedContainers.length,
+      bytes: totalContainerBytes,
+    },
+    images: {
+      total: images.length,
+      bytes: totalImageBytes,
+      reclaimableBytes: reclaimableImageBytes,
+    },
+    volumes: {
+      total: (volumes?.Volumes || []).length,
+      bytes: totalVolumeBytes,
+    },
+    networks: {
+      total: networks.length,
+      managed: networks.filter((n) => n.Labels?.['railclone.managed'] === 'true').length,
+    },
+    buildCacheBytes,
+  };
 }
 
 export function getTraefikRouterNames(serviceId: string, environmentId: string) {
@@ -149,10 +214,30 @@ export async function detectImagePort(image: string): Promise<number | null> {
   }
 }
 
+export interface RegistryAuth {
+  serveraddress?: string;
+  username?: string;
+  password?: string;
+}
+
+/** Derive the registry server host from a Docker image reference when omitted. */
+export function inferRegistryServer(image: string): string {
+  const ref = image.trim().split('@')[0] || '';
+  const slash = ref.indexOf('/');
+  if (slash > 0) {
+    const first = ref.slice(0, slash);
+    if (first.includes('.') || first.includes(':') || first === 'localhost') {
+      return first === 'docker.io' ? 'https://index.docker.io/v1/' : first;
+    }
+  }
+  return 'https://index.docker.io/v1/';
+}
+
 /** Make sure an image is present locally; pull it when missing. Returns progress log lines. */
 export async function pullImageIfMissing(
   image: string,
-  onLine: (line: string) => void | Promise<void>
+  onLine: (line: string) => void | Promise<void>,
+  auth?: RegistryAuth
 ): Promise<void> {
   try {
     await docker.getImage(image).inspect();
@@ -160,14 +245,23 @@ export async function pullImageIfMissing(
   } catch {
     /* need pull */
   }
-  await pullImage(image, onLine);
+  await pullImage(image, onLine, auth);
 }
 
 export async function pullImage(
   image: string,
-  onLine: (line: string) => void | Promise<void>
+  onLine: (line: string) => void | Promise<void>,
+  auth?: RegistryAuth
 ): Promise<void> {
-  const stream = await docker.pull(image);
+  const opts: Record<string, any> = {};
+  if (auth?.password || auth?.username) {
+    opts.authconfig = {
+      serveraddress: auth.serveraddress?.trim() || inferRegistryServer(image),
+      username: auth.username?.trim() || '',
+      password: auth.password || '',
+    };
+  }
+  const stream = await docker.pull(image, opts);
   await new Promise<void>((resolve, reject) => {
     docker.modem.followProgress(
       stream,
@@ -220,12 +314,20 @@ async function isTcpHealthy(ip: string, port: number): Promise<boolean> {
 async function containerLogTail(containerId: string, lines = 30): Promise<string> {
   try {
     const c = docker.getContainer(containerId);
-    const buf = await c.logs({ stdout: true, stderr: true, tail: lines });
-    return String(buf)
-      .split('\n')
-      .map((l) => l.replace(/^[\x00-\x08\x0b-\x1f]?[\x01\x02][\x00\x00\x00\x00]/, '').trimEnd())
-      .filter(Boolean)
-      .join('\n');
+    const info = await c.inspect().catch(() => null);
+    const tty = Boolean(info?.Config?.Tty);
+    const buf = (await c.logs({ stdout: true, stderr: true, tail: lines })) as unknown as Buffer;
+    if (!Buffer.isBuffer(buf)) return String(buf).trim();
+    if (tty) return buf.toString('utf8').trimEnd();
+    const out: string[] = [];
+    let offset = 0;
+    while (offset + 8 <= buf.length) {
+      const size = buf.readUInt32BE(offset + 4);
+      if (offset + 8 + size > buf.length) break;
+      out.push(buf.subarray(offset + 8, offset + 8 + size).toString('utf8'));
+      offset += 8 + size;
+    }
+    return (out.length > 0 ? out.join('') : buf.toString('utf8')).trimEnd();
   } catch {
     return '';
   }
@@ -280,9 +382,17 @@ export async function startContainer(
     if (!spec.publicNetworking) portBindings[`${port}/tcp`] = [{ HostPort: '' }];
   }
 
+  const validRestart = ['unless-stopped', 'always', 'on-failure', 'no'].includes(
+    spec.restartPolicy || ''
+  )
+    ? (spec.restartPolicy as string)
+    : 'unless-stopped';
   const hostConfig: any = {
     NetworkMode: envNet,
-    RestartPolicy: { Name: 'unless-stopped' },
+    RestartPolicy:
+      validRestart === 'on-failure'
+        ? { Name: 'on-failure', MaximumRetryCount: 5 }
+        : { Name: validRestart },
     Binds: spec.volumes.map((v) => `${v.dockerName}:${v.mountPath}`),
     PortBindings: portBindings,
   };

@@ -3,11 +3,16 @@ import { config } from '../config.js';
 
 /** Shared connection for regular commands and publishing. */
 export const redis = new IORedis(config.redisUrl, { maxRetriesPerRequest: null });
-/** Dedicated subscriber connection for WebSocket fan-out. */
-export const redisSub = new IORedis(config.redisUrl);
+redis.on('error', (err) => {
+  console.warn('[redis] error:', err?.message || err);
+});
 
 export function newRedis(): IORedis {
-  return new IORedis(config.redisUrl, { maxRetriesPerRequest: null });
+  const client = new IORedis(config.redisUrl, { maxRetriesPerRequest: null });
+  client.on('error', (err) => {
+    console.warn('[redis] client error:', err?.message || err);
+  });
+  return client;
 }
 
 export const CHANNELS = {

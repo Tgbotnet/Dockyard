@@ -1,899 +1,1381 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
-  Background,
-  BackgroundVariant,
   BaseEdge,
   Connection,
-  Edge,
+  Edge as RFEdge,
   EdgeProps,
+  getSmoothStepPath,
   Handle,
   MarkerType,
+  MiniMap,
   Node,
+  NodeProps,
   Position,
   ReactFlow,
-  ReactFlowInstance,
-  addEdge,
-  getBezierPath,
+  ReactFlowProvider,
   useEdgesState,
   useNodesState,
+  useReactFlow,
 } from '@xyflow/react';
-import '@xyflow/react/dist/style.css';
 import {
   Activity,
   Box,
-  CheckCircle2,
   ChevronDown,
+  ChevronLeft,
   ChevronUp,
-  Circle,
-  Clock,
-  Command,
   Database,
+  ExternalLink,
   GitBranch,
   Globe,
   HardDrive,
-  Loader2,
+  HeartPulse,
+  Keyboard,
+  LayoutGrid,
+  LogOut,
+  Map as MapIcon,
   Maximize2,
   Minus,
-  Moon,
+  Play,
   Plus,
   Search,
+  Settings,
   Share2,
+  Sparkles,
+  Square,
+  Terminal,
   Trash2,
-  XCircle,
-  Zap,
+  X,
 } from 'lucide-react';
-import { api, statusStyle, timeAgo } from '../api';
-import type { CanvasData, Service, TemplateInfo } from '../types';
-import Inspector, { type InspectorTab } from '../components/Inspector';
-import LogsModal from '../components/LogsModal';
+import { api, statusStyle, timeAgo, wsUrl } from '../api';
+import { CanvasData, Service, TemplateInfo } from '../types';
+import { useAuth } from '../context/AuthContext';
+import { useVisibilityPolling } from '../hooks/useVisibilityPolling';
+import Logo from '../components/Logo';
+import Inspector, { InspectorTab } from '../components/Inspector';
+import ProjectSettings from '../components/ProjectSettings';
 import CommandPalette from '../components/CommandPalette';
 import NewServiceModal from '../components/NewServiceModal';
-import Logo from '../components/Logo';
+import LogsModal from '../components/LogsModal';
+import { ConfirmDialog, PromptDialog } from '../components/ConfirmDialog';
 import { useToast } from '../components/Toast';
-import ProjectSettings from '../components/ProjectSettings';
-import { internalHostname } from '@railclone/shared';
 
-const EDGE_COLOR = '#4a4560';
-const EDGE_MARKER = { type: MarkerType.ArrowClosed, color: EDGE_COLOR, width: 14, height: 14 };
-
-function FlowEdge({ id, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, data, markerEnd }: EdgeProps) {
-  const [path] = getBezierPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition });
-  const active = Boolean((data as any)?.active);
-  return (
-    <>
-      <BaseEdge
-        id={id}
-        path={path}
-        markerEnd={markerEnd}
-        style={{
-          stroke: active ? undefined : EDGE_COLOR,
-          strokeWidth: 1.5,
-          strokeDasharray: active ? '5 5' : '3 5',
-          strokeLinecap: 'round',
-        }}
-        className={active ? 'edge-flow' : undefined}
-      />
-    </>
-  );
+interface ServiceNodeData extends Record<string, unknown> {
+  service: Service;
+  baseDomain: string;
+  proxyPort: string;
+  publicHost: string;
+  selected: boolean;
+  onQuickAction: (serviceId: string, action: 'logs' | 'redeploy' | 'stop' | 'terminal' | 'restart') => void;
 }
 
-const edgeTypes = { flow: FlowEdge };
-
-function ServiceNode({ data, selected }: { data: any; selected?: boolean }) {
-  const svc: Service = data.service;
-  const st = statusStyle(svc.status);
-  const isDb = svc.check_type === 'tcp';
-  const Icon = isDb ? Database : svc.source_type === 'repo' ? GitBranch : Globe;
-  const iconColor = isDb ? 'text-info-300' : svc.source_type === 'repo' ? 'text-brand-300' : 'text-ok-400';
-  const dep = svc.latestDeployment;
-  const when = dep?.finished_at || dep?.started_at || dep?.created_at || null;
-  const sourceLabel =
-    svc.source_type === 'repo' ? ((svc.repo_url || '').includes('github') ? 'GitHub' : 'Git') : 'Docker Image';
-
+function ServiceNode({ data }: NodeProps<Node<ServiceNodeData>>) {
+  const { service: svc, selected, onQuickAction } = data;
   const status = svc.status || 'idle';
-  const inProgress = status === 'building' || status === 'deploying' || status === 'queued';
-  const StatusIcon =
-    status === 'active'
-      ? CheckCircle2
-      : inProgress
-        ? Loader2
-        : status === 'failed' || status === 'crashed'
-          ? XCircle
-          : status === 'stopped'
-            ? Clock
-            : Circle;
-
-  const footerText =
-    status === 'active'
-      ? `${timeAgo(when)} via ${sourceLabel}`
-      : status === 'building'
-        ? `Building ${when ? `since ${timeAgo(when)}` : '…'}`
-        : status === 'deploying'
-          ? `Deploying ${when ? `since ${timeAgo(when)}` : '…'}`
-          : status === 'queued'
-            ? 'Queued for deploy'
-            : status === 'failed' || status === 'crashed'
-              ? `Deployment ${status}`
-              : status === 'stopped'
-                ? `Sleeping since ${timeAgo(when)}`
-                : 'Not deployed yet';
-
-  const subline =
-    svc.public_networking && svc.domains?.[0]?.host
-      ? svc.domains[0].host
-      : svc.check_type === 'tcp' && svc.host_port
-        ? `:${svc.host_port}`
-        : internalHostname(svc.name);
-
-  if (isDb && status === 'active' && svc.name) {
-    // Database nodes show a port and a disk drawer, like Railway.
-  }
+  const st = statusStyle(status);
+  const isDb = svc.check_type === 'tcp';
+  const domain = svc.domains?.[0]?.host;
+  const subline = domain
+    ? domain
+    : svc.host_port
+      ? `:${svc.host_port} · TCP`
+      : svc.internalUrl || (svc.source_type === 'repo' ? svc.repo_url : svc.image) || '';
+  const age = svc.latestDeployment?.finished_at || svc.latestDeployment?.created_at;
+  const isBuilding = status === 'building' || status === 'deploying' || status === 'queued';
 
   return (
     <div
-      title={svc.source_type === 'repo' ? svc.repo_url || '' : svc.image || ''}
-      className={`node-card w-[284px] rounded-[14px] border bg-ink-850 px-4 py-3.5 transition-all duration-200 ${
+      className={`node-card group relative w-[278px] rounded-[16px] border bg-[#141417]/92 px-4 py-3.5 text-left shadow-[0_16px_38px_rgba(0,0,0,0.6),inset_0_1px_0_rgba(255,255,255,0.06)] backdrop-blur-xl transition-all duration-200 ${
         selected
-          ? 'border-brand-400 shadow-[0_0_0_4px_rgba(169,112,255,0.14)]'
-          : 'border-ink-700 hover:-translate-y-0.5 hover:border-ink-600 hover:shadow-[0_12px_30px_rgba(5,3,12,0.45)]'
+          ? 'border-white/90 shadow-[0_0_0_1px_rgba(255,255,255,0.45),0_22px_54px_rgba(255,255,255,0.12)]'
+          : 'border-ink-700 hover:-translate-y-[2px] hover:border-ink-600 hover:shadow-[0_20px_48px_rgba(0,0,0,0.65),inset_0_1px_0_rgba(255,255,255,0.1)]'
       }`}
     >
-      <Handle type="target" position={Position.Left} />
-      <div className="flex items-start gap-3">
-        <div
-          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border border-ink-700 bg-ink-800 ${iconColor}`}
+      <Handle type="target" position={Position.Left} className="!-left-[5px]" />
+      <Handle type="target" position={Position.Top} className="!-top-[5px]" />
+
+      {/* Hover quick actions */}
+      <div className="pointer-events-none absolute -top-9 right-1 flex items-center gap-0.5 rounded-[9px] border border-ink-700 bg-ink-900/95 p-0.5 opacity-0 shadow-xl backdrop-blur transition group-hover:pointer-events-auto group-hover:opacity-100">
+        {domain && (
+          <a
+            href={`https://${domain}`}
+            target="_blank"
+            rel="noreferrer"
+            onClick={(e) => e.stopPropagation()}
+            title="Open public domain"
+            className="flex h-7 w-7 items-center justify-center rounded-[6px] text-ink-300 hover:bg-ink-800 hover:text-ink-100"
+          >
+            <ExternalLink className="h-3.5 w-3.5" />
+          </a>
+        )}
+        <button
+          onClick={(e) => {
+            e.stopPropagation();
+            onQuickAction(svc.id, 'logs');
+          }}
+          title="View logs"
+          className="flex h-7 w-7 items-center justify-center rounded-[6px] text-ink-300 hover:bg-ink-800 hover:text-info-300"
         >
-          <Icon size={17} />
-        </div>
-        <div className="min-w-0 flex-1 pt-0.5">
-          <div className="truncate text-[15px] font-semibold leading-5 text-ink-100">{svc.name}</div>
-          <div className="mt-0.5 truncate text-[12px] leading-4 text-ink-500">{subline}</div>
-        </div>
+          <Activity className="h-3.5 w-3.5" />
+        </button>
+        <button
+          onClick={(e) => {
+            e.stopPropagation();
+            onQuickAction(svc.id, 'terminal');
+          }}
+          title="Open shell"
+          className="flex h-7 w-7 items-center justify-center rounded-[6px] text-ink-300 hover:bg-ink-800 hover:text-brand-300"
+        >
+          <Terminal className="h-3.5 w-3.5" />
+        </button>
+        <button
+          onClick={(e) => {
+            e.stopPropagation();
+            onQuickAction(svc.id, 'redeploy');
+          }}
+          title="Redeploy"
+          className="flex h-7 w-7 items-center justify-center rounded-[6px] text-ink-300 hover:bg-ink-800 hover:text-ok-300"
+        >
+          <Play className="h-3.5 w-3.5" />
+        </button>
+        {status === 'active' && (
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              onQuickAction(svc.id, 'stop');
+            }}
+            title="Stop"
+            className="flex h-7 w-7 items-center justify-center rounded-[6px] text-ink-300 hover:bg-ink-800 hover:text-err-300"
+          >
+            <Square className="h-3 w-3" />
+          </button>
+        )}
       </div>
 
-      <div className={`mt-4 flex items-center gap-2 text-[12.5px] leading-4 ${st.text}`}>
-        <span className="relative flex h-3.5 w-3.5 shrink-0 items-center justify-center">
-          <StatusIcon size={14} className={inProgress ? 'spin-slow' : ''} />
-          {status === 'active' && (
-            <span className="status-ring pointer-events-none absolute inset-0 rounded-full border border-ok-400" />
+      <div className="flex items-start gap-3">
+        <span
+          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border ${
+            isDb
+              ? 'border-info-950 bg-info-950/70 text-info-300'
+              : svc.source_type === 'repo'
+                ? 'border-brand-100 bg-brand-50/70 text-brand-300'
+                : 'border-ok-900 bg-ok-950/70 text-ok-300'
+          }`}
+        >
+          {isDb ? (
+            <Database className="h-4.5 w-4.5" />
+          ) : svc.source_type === 'repo' ? (
+            <GitBranch className="h-4.5 w-4.5" />
+          ) : (
+            <Globe className="h-4.5 w-4.5" />
           )}
         </span>
-        <span className="truncate">{footerText}</span>
+        <div className="min-w-0 flex-1">
+          <div className="truncate font-display text-[14.5px] font-semibold tracking-[-0.01em] text-ink-100">
+            {svc.name}
+          </div>
+          <div className="mt-0.5 truncate font-mono text-[11px] text-ink-500">{subline}</div>
+        </div>
       </div>
 
-      {isDb && (
-        <div className="-mx-4 -mb-3.5 mt-3.5 flex items-center gap-2 rounded-b-[13px] border-t border-ink-700 bg-ink-800/70 px-4 py-2 text-[11.5px] text-ink-400">
-          <HardDrive size={12} className="shrink-0 text-ink-500" />
-          <span className="truncate">{svc.name} disk</span>
+      <div className="mt-3 flex items-center justify-between gap-2 text-[11.5px]">
+        <span className={`flex items-center gap-1.5 font-medium ${st.text}`}>
+          <span
+            className={`h-2 w-2 rounded-full ${st.dot} ${isBuilding ? 'animate-breathe' : ''}`}
+          />
+          {age ? `${timeAgo(age)}` : st.label}
+          <span className="font-normal text-ink-500">
+            · {svc.source_type === 'repo' ? 'Git' : 'Image'}
+          </span>
+        </span>
+        {svc.port && (
+          <span className="rounded bg-ink-800 px-1.5 py-0.5 font-mono text-[9.5px] text-ink-400">
+            :{svc.port}
+          </span>
+        )}
+      </div>
+
+      {(svc.volumes?.length || 0) > 0 && (
+        <div className="mt-2.5 flex items-center gap-1.5 border-t border-ink-700/70 pt-2 text-[10.5px] text-ink-500">
+          <HardDrive className="h-3 w-3" />
+          <span className="truncate font-mono">
+            {svc.volumes![0].name} · {svc.volumes![0].mount_path}
+          </span>
         </div>
       )}
-      <Handle type="source" position={Position.Right} />
+
+      <Handle type="source" position={Position.Right} className="!-right-[5px]" />
+      <Handle type="source" position={Position.Bottom} className="!-bottom-[5px]" />
     </div>
   );
 }
 
+function FlowEdge({ id, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, selected }: EdgeProps) {
+  const [path] = getSmoothStepPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, borderRadius: 16 });
+  return (
+    <BaseEdge
+      id={id}
+      path={path}
+      className={selected ? 'edge-flow' : 'edge-flow opacity-75'}
+      style={{
+        stroke: selected ? '#ffffff' : '#5e5e68',
+        strokeWidth: selected ? 2 : 1.5,
+        strokeDasharray: '6 5',
+      }}
+    />
+  );
+}
+
 const nodeTypes = { service: ServiceNode };
+const edgeTypes = { flow: FlowEdge };
 
-type TopTab = 'architecture' | 'observability' | 'logs' | 'settings';
-
-export default function ProjectPage() {
+function ProjectCanvasInner() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const [envId, setEnvId] = useState<string | undefined>(undefined);
-  const [data, setData] = useState<CanvasData | null>(null);
-  const [error, setError] = useState('');
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [inspectorTab, setInspectorTab] = useState<InspectorTab>('deployments');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const toast = useToast();
+  const { user, logout, refreshProjects } = useAuth();
+  const rf = useReactFlow();
+
+  const [envId, setEnvId] = useState<string | undefined>(searchParams.get('env') || undefined);
+  const [canvas, setCanvas] = useState<CanvasData | null>(null);
   const [templates, setTemplates] = useState<TemplateInfo[]>([]);
+  const [selectedServiceId, setSelectedServiceId] = useState<string | null>(searchParams.get('service'));
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>(
+    (searchParams.get('tab') as InspectorTab) || 'deployments'
+  );
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [modal, setModal] = useState<{ open: boolean; mode: 'image' | 'repo' }>({ open: false, mode: 'image' });
-  const [logs, setLogs] = useState<{ deploymentId: string; serviceId: string; isActive: boolean; title: string } | null>(null);
-  const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
-  const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
-  const toastApi = useToast();
-  const setToast = (text: string) => toastApi.push(text);
-  const setErrorToast = (text: string) => toastApi.error(text);
+  const [newOpen, setNewOpen] = useState(false);
+  const [newSource, setNewSource] = useState<'repo' | 'image' | 'template'>('repo');
+  const [logs, setLogs] = useState<{
+    open: boolean;
+    serviceId: string;
+    serviceName: string;
+    deploymentId: string | null;
+    mode: 'build' | 'runtime';
+  }>({ open: false, serviceId: '', serviceName: '', deploymentId: null, mode: 'build' });
+
   const [activityOpen, setActivityOpen] = useState(true);
-  const [projectSettings, setProjectSettings] = useState(false);
+  const [showMinimap, setShowMinimap] = useState(false);
+  const [snapToGrid, setSnapToGrid] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [envMenuOpen, setEnvMenuOpen] = useState(false);
+  const [createEnvOpen, setCreateEnvOpen] = useState(false);
+  const [deleteEnvTarget, setDeleteEnvTarget] = useState<{ id: string; name: string } | null>(null);
+
+  // Inline rename
   const [renaming, setRenaming] = useState(false);
-  const [renameValue, setRenameValue] = useState('');
-  const renameRef = useRef<HTMLInputElement>(null);
-  const rfRef = useRef<ReactFlowInstance | null>(null);
+  const [renameVal, setRenameVal] = useState('');
+
+  const [nodes, setNodes, onNodesChange] = useNodesState<Node<ServiceNodeData>>([]);
+  const [edges, setEdges, onEdgesChange] = useEdgesState<RFEdge>([]);
+  const fittedRef = useRef(false);
 
   const load = useCallback(async () => {
     if (!id) return;
     try {
-      const d = await api<CanvasData>(`/projects/${id}${envId ? `?environmentId=${envId}` : ''}`);
-      setData(d);
-      if (!envId) setEnvId(d.environment.id);
-      setError('');
-    } catch (err: any) {
-      setError(err.message);
+      const qs = envId ? `?environmentId=${encodeURIComponent(envId)}` : '';
+      const data = await api<CanvasData>(`/projects/${id}${qs}`);
+      setCanvas(data);
+      if (!envId && data.environment?.id) setEnvId(data.environment.id);
+    } catch (e: any) {
+      if (e.status === 404) {
+        toast.err('Project not found');
+        navigate('/');
+      }
     }
-  }, [id, envId]);
+  }, [id, envId, navigate, toast]);
+
+  useEffect(() => {
+    fittedRef.current = false;
+    void load();
+    api<TemplateInfo[]>('/templates').then(setTemplates).catch(() => {});
+  }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     void load();
-    const t = setInterval(load, 2500);
-    return () => clearInterval(t);
-  }, [load]);
+  }, [envId, load]);
 
+  // Honor ?new=repo|image deep link from Dashboard quick-start
   useEffect(() => {
-    void api('/templates')
-      .then(setTemplates)
-      .catch(() => {});
-  }, []);
+    const n = searchParams.get('new');
+    if (n === 'repo' || n === 'image' || n === 'template') {
+      setNewSource(n);
+      setNewOpen(true);
+      searchParams.delete('new');
+      setSearchParams(searchParams, { replace: true });
+    }
+  }, [searchParams, setSearchParams]);
 
-  // Canvas nodes/edges derived from server data (positions preserved while dragging).
+  // Real-time WebSocket environment event updates (eliminates sluggish delay!)
+  const activeEnvId = canvas?.environment?.id || envId;
   useEffect(() => {
-    if (renaming) renameRef.current?.focus();
-  }, [renaming]);
-
-  useEffect(() => {
-    if (!data) return;
-    setNodes((prev) => {
-      const prevMap = new Map(prev.map((n) => [n.id, n]));
-      return data.services.map((s) => {
-        const existing = prevMap.get(s.id);
-        return {
-          id: s.id,
-          type: 'service',
-          position: existing ? existing.position : { x: s.pos_x || 80, y: s.pos_y || 80 },
-          data: { service: s },
-          selected: existing?.selected,
-        } as Node;
-      });
-    });
-    const serviceStatus = new Map(data.services.map((s) => [s.id, s.status]));
-    setEdges(
-      data.edges.map((e) => {
-        const src = serviceStatus.get(e.source_service_id);
-        return {
-          id: e.id,
-          source: e.source_service_id,
-          target: e.target_service_id,
-          type: 'flow',
-          data: { active: src === 'active' || src === 'building' || src === 'deploying' },
-          markerEnd: EDGE_MARKER,
-        } as Edge;
-      })
-    );
-  }, [data, setNodes, setEdges]);
-
-  const onConnect = useCallback(
-    async (c: Connection) => {
-      if (!c.source || !c.target || !data || c.source === c.target) return;
+    if (!activeEnvId) return;
+    let ws: WebSocket | null = null;
+    try {
+      ws = new WebSocket(wsUrl(`/ws/events/${activeEnvId}`));
+      ws.onmessage = () => {
+        void load();
+      };
+    } catch {
+      /* fallback polling covers it */
+    }
+    return () => {
       try {
-        const edge = await api(`/projects/${id}/edges`, {
-          method: 'POST',
-          body: {
-            environmentId: data.environment.id,
-            sourceServiceId: c.source,
-            targetServiceId: c.target,
-          },
+        ws?.close();
+      } catch {
+        /* ignore */
+      }
+    };
+  }, [activeEnvId, load]);
+
+  useVisibilityPolling(load, 5000, true);
+
+  const handleQuickAction = useCallback(
+    async (serviceId: string, action: 'logs' | 'redeploy' | 'stop' | 'terminal' | 'restart') => {
+      const svc = canvas?.services.find((s) => s.id === serviceId);
+      const currentEnv = canvas?.environment?.id;
+      if (!svc || !currentEnv) return;
+      if (action === 'logs') {
+        setLogs({
+          open: true,
+          serviceId: svc.id,
+          serviceName: svc.name,
+          deploymentId: svc.latestDeployment?.id || null,
+          mode: svc.status === 'active' ? 'runtime' : 'build',
         });
-        setEdges((eds) =>
-          addEdge(
-            {
-              ...c,
-              id: edge.id,
-              type: 'flow',
-              data: { active: false },
-              markerEnd: EDGE_MARKER,
-            },
-            eds
-          )
-        );
-      } catch (err: any) {
-        setErrorToast(err.message);
+      } else if (action === 'terminal') {
+        setSelectedServiceId(svc.id);
+        setInspectorTab('terminal');
+      } else if (action === 'restart') {
+        try {
+          await api(`/services/${svc.id}/restart`, {
+            method: 'POST',
+            body: { environmentId: currentEnv },
+          });
+          toast.ok(`Restarted ${svc.name}`);
+          void load();
+        } catch (e: any) {
+          toast.err(e.message);
+        }
+      } else if (action === 'redeploy') {
+        try {
+          const dep = await api<{ id: string }>(`/services/${svc.id}/deploy`, {
+            method: 'POST',
+            body: { environmentId: currentEnv },
+          });
+          toast.ok(`Redeploying ${svc.name}`);
+          setLogs({
+            open: true,
+            serviceId: svc.id,
+            serviceName: svc.name,
+            deploymentId: dep.id,
+            mode: 'build',
+          });
+          void load();
+        } catch (e: any) {
+          toast.err(e.message);
+        }
+      } else if (action === 'stop') {
+        try {
+          await api(`/services/${svc.id}/stop`, {
+            method: 'POST',
+            body: { environmentId: currentEnv },
+          });
+          toast.ok(`Stopped ${svc.name}`);
+          void load();
+        } catch (e: any) {
+          toast.err(e.message);
+        }
       }
     },
-    [data, id, setEdges]
+    [canvas, load, toast]
   );
 
-  const onNodeDragStop = useCallback(async (_e: any, node: Node) => {
-    try {
-      await api(`/services/${node.id}`, {
-        method: 'PATCH',
-        body: { posX: node.position.x, posY: node.position.y },
+  // Sync nodes & edges while preserving drag positions and edge selection!
+  useEffect(() => {
+    if (!canvas) return;
+    setNodes((prev) => {
+      const prevMap = new Map(prev.map((n) => [n.id, n]));
+      return canvas.services.map((svc, idx) => {
+        const old = prevMap.get(svc.id);
+        const col = idx % 3;
+        const row = Math.floor(idx / 3);
+        const fallbackPos = { x: col * 330, y: row * 190 };
+        const pos =
+          old?.position ||
+          (svc.pos_x !== 0 || svc.pos_y !== 0 ? { x: svc.pos_x, y: svc.pos_y } : fallbackPos);
+        return {
+          id: svc.id,
+          type: 'service',
+          position: pos,
+          selected: svc.id === selectedServiceId,
+          data: {
+            service: svc,
+            baseDomain: canvas.baseDomain,
+            proxyPort: canvas.proxyPort,
+            publicHost: canvas.publicHost,
+            selected: svc.id === selectedServiceId,
+            onQuickAction: handleQuickAction,
+          },
+        };
       });
-      setData((d) =>
-        d
-          ? {
-              ...d,
-              services: d.services.map((s) =>
-                s.id === node.id ? { ...s, pos_x: node.position.x, pos_y: node.position.y } : s
-              ),
-            }
-          : d
-      );
-    } catch {
-      /* non-critical */
-    }
-  }, []);
+    });
 
-  const onEdgesDelete = useCallback(async (deleted: Edge[]) => {
-    for (const e of deleted) {
-      try {
-        await api(`/edges/${e.id}`, { method: 'DELETE' });
-      } catch {
-        /* already gone */
+    setEdges((prev) => {
+      const selectedIds = new Set(prev.filter((e) => e.selected).map((e) => e.id));
+      return canvas.edges.map((e) => ({
+        id: e.id,
+        source: e.source_service_id,
+        target: e.target_service_id,
+        type: 'flow',
+        selected: selectedIds.has(e.id),
+        markerEnd: {
+          type: MarkerType.ArrowClosed,
+          color: selectedIds.has(e.id) ? '#ffffff' : '#5e5e68',
+          width: 14,
+          height: 14,
+        },
+      }));
+    });
+
+    if (!fittedRef.current && canvas.services.length > 0) {
+      fittedRef.current = true;
+      setTimeout(() => rf.fitView({ padding: 0.28, maxZoom: 1 }), 80);
+    }
+  }, [canvas, selectedServiceId, handleQuickAction, rf, setNodes, setEdges]);
+
+  const autoLayout = useCallback(async () => {
+    if (!canvas || canvas.services.length === 0) return;
+    // Layered topological sort based on edges
+    const inDeg = new Map<string, number>();
+    const children = new Map<string, string[]>();
+    for (const s of canvas.services) {
+      inDeg.set(s.id, 0);
+      children.set(s.id, []);
+    }
+    for (const e of canvas.edges) {
+      if (inDeg.has(e.target_service_id) && children.has(e.source_service_id)) {
+        inDeg.set(e.target_service_id, (inDeg.get(e.target_service_id) || 0) + 1);
+        children.get(e.source_service_id)!.push(e.target_service_id);
       }
     }
-  }, []);
+    const queue = canvas.services.filter((s) => (inDeg.get(s.id) || 0) === 0).map((s) => s.id);
+    const layer = new Map<string, number>();
+    for (const qid of queue) layer.set(qid, 0);
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      const lv = layer.get(cur) || 0;
+      for (const nxt of children.get(cur) || []) {
+        layer.set(nxt, Math.max(layer.get(nxt) || 0, lv + 1));
+        inDeg.set(nxt, (inDeg.get(nxt) || 1) - 1);
+        if (inDeg.get(nxt) === 0) queue.push(nxt);
+      }
+    }
+    const buckets = new Map<number, Service[]>();
+    for (const s of canvas.services) {
+      const lv = layer.get(s.id) ?? 0;
+      (buckets.get(lv) || buckets.set(lv, []).get(lv)!).push(s);
+    }
 
+    const updates: Array<{ id: string; x: number; y: number }> = [];
+    Array.from(buckets.keys())
+      .sort((a, b) => a - b)
+      .forEach((lv, colIdx) => {
+        const list = buckets.get(lv)!;
+        list.forEach((svc, rowIdx) => {
+          updates.push({ id: svc.id, x: colIdx * 340, y: rowIdx * 185 });
+        });
+      });
+
+    setNodes((prev) =>
+      prev.map((n) => {
+        const u = updates.find((x) => x.id === n.id);
+        return u ? { ...n, position: { x: u.x, y: u.y } } : n;
+      })
+    );
+    setTimeout(() => rf.fitView({ padding: 0.25, maxZoom: 1, duration: 300 }), 40);
+    await Promise.all(
+      updates.map((u) =>
+        api(`/services/${u.id}`, { method: 'PATCH', body: { posX: u.x, posY: u.y } }).catch(() => {})
+      )
+    );
+    toast.ok('Canvas auto-arranged');
+  }, [canvas, rf, setNodes, toast]);
+
+  // Global keyboard shortcuts inside the project canvas
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      const inInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        setPaletteOpen((o) => !o);
+        setPaletteOpen((v) => !v);
+        return;
+      }
+      if (inInput || newOpen || logs.open || settingsOpen || paletteOpen) return;
+      const k = e.key.toLowerCase();
+      if (k === 'f') {
+        e.preventDefault();
+        rf.fitView({ padding: 0.25, maxZoom: 1, duration: 250 });
+      } else if (k === 'l') {
+        e.preventDefault();
+        void autoLayout();
+      } else if (k === 'n') {
+        e.preventDefault();
+        setNewSource('repo');
+        setNewOpen(true);
+      } else if (k === '?') {
+        e.preventDefault();
+        setShortcutsOpen((v) => !v);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [autoLayout, logs.open, newOpen, paletteOpen, rf, settingsOpen]);
 
-  // Place new nodes on a tidy grid so they never overlap.
-  const nextPos = useMemo(() => {
-    const count = data?.services.length || 0;
-    const cols = 3;
-    return { x: 80 + (count % cols) * 310, y: 70 + Math.floor(count / cols) * 190 };
-  }, [data?.services.length]);
-
-  async function commitRename() {
-    const name = renameValue.trim();
-    if (!id || !name) {
-      setRenaming(false);
-      return;
-    }
+  const onConnect = async (conn: Connection) => {
+    if (!id || !canvas?.environment || !conn.source || !conn.target) return;
     try {
-      await api(`/projects/${id}`, { method: 'PATCH', body: { name } });
-      await load();
-      setToast('Project renamed.');
-    } catch (err: any) {
-      setErrorToast(err.message);
-    } finally {
-      setRenaming(false);
-    }
-  }
-
-  async function addTemplate(templateId: string) {
-    if (!id || !data) return;
-    try {
-      const res = await api(`/projects/${id}/templates`, {
+      await api(`/projects/${id}/edges`, {
         method: 'POST',
         body: {
-          type: templateId,
-          environmentId: data.environment.id,
-          posX: nextPos.x,
-          posY: nextPos.y,
+          environmentId: canvas.environment.id,
+          sourceServiceId: conn.source,
+          targetServiceId: conn.target,
         },
       });
       await load();
-      setSelectedId(res.service.id);
-      setToast(`${templateId} database is provisioning…`);
-    } catch (err: any) {
-      setErrorToast(err.message);
+    } catch (e: any) {
+      toast.err(e.message);
     }
-  }
+  };
 
-  async function createEnv() {
-    if (!id) return;
-    const name = prompt('New environment name (e.g. staging):');
-    if (!name?.trim()) return;
+  const onEdgesDelete = async (deleted: RFEdge[]) => {
+    for (const e of deleted) {
+      await api(`/edges/${e.id}`, { method: 'DELETE' }).catch(() => {});
+    }
+    await load();
+  };
+
+  const onNodeDragStop = async (_: any, node: Node) => {
+    await api(`/services/${node.id}`, {
+      method: 'PATCH',
+      body: { posX: Math.round(node.position.x), posY: Math.round(node.position.y) },
+    }).catch(() => {});
+  };
+
+  const saveRename = async () => {
+    setRenaming(false);
+    const clean = renameVal.trim();
+    if (!canvas || !clean || clean === canvas.project.name) return;
     try {
-      const env = await api(`/projects/${id}/environments`, { method: 'POST', body: { name } });
-      setEnvId(env.id);
-      setSelectedId(null);
+      await api(`/projects/${canvas.project.id}`, { method: 'PATCH', body: { name: clean } });
       await load();
-      setToast(`Environment "${env.name}" created.`);
-    } catch (err: any) {
-      setErrorToast(err.message);
+      void refreshProjects();
+      toast.ok('Project renamed');
+    } catch (e: any) {
+      toast.err(e.message);
     }
-  }
+  };
 
-  async function deleteEnv() {
-    if (!id || !data || data.environment.is_default) return;
-    if (!confirm(`Delete environment "${data.environment.name}"? Its deployments and variables will be removed.`)) return;
+  const createEnv = async (name: string) => {
+    if (!canvas) return;
     try {
-      await api(`/projects/${id}/environments/${data.environment.id}`, { method: 'DELETE' });
-      setEnvId(undefined);
-      setSelectedId(null);
-      await load();
-    } catch (err: any) {
-      setErrorToast(err.message);
-    }
-  }
-
-  const selected = useMemo(
-    () => data?.services.find((s) => s.id === selectedId) || null,
-    [data, selectedId]
-  );
-
-  const activity = useMemo(() => {
-    if (!data) return [];
-    const rows: { id: string; service: string; status: string; when: string | null }[] = [];
-    for (const s of data.services) {
-      const d = s.latestDeployment;
-      if (!d) continue;
-      rows.push({
-        id: `${s.id}-${d.id}`,
-        service: s.name,
-        status: d.status,
-        when: d.finished_at || d.started_at || d.created_at,
+      const env = await api<{ id: string; name: string }>(`/projects/${canvas.project.id}/environments`, {
+        method: 'POST',
+        body: { name },
       });
+      setCreateEnvOpen(false);
+      setEnvId(env.id);
+      toast.ok(`Created environment “${env.name}”`);
+      await load();
+    } catch (e: any) {
+      toast.err(e.message);
     }
-    rows.sort((a, b) => new Date(b.when || 0).getTime() - new Date(a.when || 0).getTime());
-    return rows.slice(0, 12);
-  }, [data]);
+  };
 
-  const activeTopTab: TopTab = projectSettings
+  const deleteEnv = async () => {
+    if (!canvas || !deleteEnvTarget) return;
+    try {
+      await api(`/projects/${canvas.project.id}/environments/${deleteEnvTarget.id}`, {
+        method: 'DELETE',
+      });
+      if (envId === deleteEnvTarget.id) setEnvId(undefined);
+      setDeleteEnvTarget(null);
+      toast.ok(`Deleted environment “${deleteEnvTarget.name}”`);
+      await load();
+    } catch (e: any) {
+      toast.err(e.message);
+    }
+  };
+
+  const addTemplate = async (tpl: TemplateInfo) => {
+    if (!canvas) return;
+    const count = canvas.services.length;
+    const pos = { x: (count % 3) * 330, y: Math.floor(count / 3) * 190 };
+    try {
+      const res = await api<{ service: Service; deployment: { id: string } }>(
+        `/projects/${canvas.project.id}/templates`,
+        { method: 'POST', body: { type: tpl.id, environmentId: canvas.environment.id, posX: pos.x, posY: pos.y } }
+      );
+      toast.ok(`Deploying ${tpl.label}…`);
+      setLogs({
+        open: true,
+        serviceId: res.service.id,
+        serviceName: res.service.name,
+        deploymentId: res.deployment.id,
+        mode: 'build',
+      });
+      await load();
+    } catch (e: any) {
+      toast.err(e.message);
+    }
+  };
+
+  const shareLink = async () => {
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      toast.ok('Project link copied');
+    } catch {
+      toast.err('Clipboard unavailable in this browser context');
+    }
+  };
+
+  const nextPos = useMemo(() => {
+    const count = canvas?.services.length || 0;
+    return { x: (count % 3) * 330, y: Math.floor(count / 3) * 190 };
+  }, [canvas?.services.length]);
+
+  const activityRows = canvas?.recentDeployments || [];
+  const activeTopTab = settingsOpen
     ? 'settings'
-    : selected
-      ? inspectorTab === 'metrics'
-        ? 'observability'
-        : inspectorTab === 'settings'
-          ? 'settings'
-          : 'architecture'
-      : 'architecture';
+    : selectedServiceId && inspectorTab === 'metrics'
+      ? 'observability'
+      : logs.open
+        ? 'logs'
+        : 'architecture';
 
-  function onTopTab(tab: TopTab) {
-    setProjectSettings(false);
-    if (tab === 'architecture') {
-      setSelectedId(null);
-      return;
-    }
-    if (tab === 'settings' && !selected) {
-      setProjectSettings(true);
-      return;
-    }
-    if (!selected) {
-      setToast(`Select a service first to open ${tab === 'observability' ? 'observability' : tab}.`);
-      return;
-    }
-    if (tab === 'observability') setInspectorTab('metrics');
-    else if (tab === 'settings') setInspectorTab('settings');
-    else if (tab === 'logs') {
-      const dep = selected.latestDeployment;
-      if (!dep) {
-        setToast('This service has no deployment yet.');
-        return;
-      }
-      setLogs({ deploymentId: dep.id, serviceId: selected.id, isActive: dep.status === 'active', title: `${selected.name} · logs` });
-    }
-  }
-
-  const palette = (
-    <CommandPalette
-      open={paletteOpen}
-      onClose={() => setPaletteOpen(false)}
-      templates={templates}
-      environments={data?.environments || []}
-      currentEnvId={data?.environment.id}
-      onAddImage={() => setModal({ open: true, mode: 'image' })}
-      onAddRepo={() => setModal({ open: true, mode: 'repo' })}
-      onAddTemplate={addTemplate}
-      onSelectEnv={(eid) => {
-        setEnvId(eid);
-        setSelectedId(null);
-      }}
-      onCreateEnv={createEnv}
-      onGoProjects={() => navigate('/')}
-    />
-  );
+  const userInitial = (user?.user || 'A').slice(0, 1).toUpperCase();
 
   return (
-    <div className="flex h-full flex-col overflow-hidden bg-ink-900">
-      {/* Top bar (Railway project header) */}
-      <header className="z-30 flex h-[56px] shrink-0 items-center justify-between gap-2 border-b border-ink-700 bg-ink-950 px-2 sm:gap-3 sm:px-3">
-        <div className="flex min-w-0 flex-1 items-center gap-1">
+    <div className="relative flex h-full flex-col overflow-hidden text-ink-100">
+      {/* Top Bar */}
+      <header className="relative z-30 flex h-[54px] shrink-0 items-center justify-between gap-2 border-b border-white/[0.08] bg-ink-950/75 px-3 backdrop-blur-2xl sm:px-4">
+        <div className="flex min-w-0 items-center gap-2 sm:gap-2.5">
           <button
             onClick={() => navigate('/')}
-            className="flex items-center gap-2 rounded-lg px-1.5 py-1.5 transition-colors duration-150 hover:bg-ink-800"
-            title="All projects"
+            title="Back to Projects"
+            className="flex items-center gap-1.5 rounded-[8px] p-1 text-ink-400 transition hover:bg-ink-850 hover:text-ink-100"
           >
-            <Logo size={30} />
+            <ChevronLeft className="h-4 w-4" />
+            <span className="hidden sm:inline-flex">
+              <Logo size={24} />
+            </span>
           </button>
-          <span className="mx-1 h-5 w-px bg-ink-700" />
+
           {renaming ? (
             <input
-              ref={renameRef}
-              value={renameValue}
-              onChange={(e) => setRenameValue(e.target.value)}
-              onBlur={commitRename}
+              autoFocus
+              value={renameVal}
+              onChange={(e) => setRenameVal(e.target.value)}
+              onBlur={() => void saveRename()}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') void commitRename();
+                if (e.key === 'Enter') void saveRename();
                 if (e.key === 'Escape') setRenaming(false);
               }}
-              className="focus-ring h-8 w-[168px] rounded-lg border border-ink-700 bg-ink-850 px-2.5 text-[14px] font-semibold text-ink-100 outline-none"
-              aria-label="Project name"
+              className="h-8 w-[150px] rounded-[7px] border border-brand-400 bg-ink-850 px-2 font-display text-[14px] font-semibold text-ink-100 sm:w-[200px]"
             />
           ) : (
             <button
               onClick={() => {
-                setRenameValue(data?.project.name || '');
+                if (!canvas) return;
+                setRenameVal(canvas.project.name);
                 setRenaming(true);
               }}
-              title="Rename project"
-              className="hidden max-w-[180px] items-center gap-1.5 truncate rounded-lg px-2 py-1.5 text-[14px] font-semibold text-ink-100 transition-colors duration-150 hover:bg-ink-800 md:flex"
+              title="Click to rename project"
+              className="max-w-[155px] truncate rounded-[7px] px-1.5 py-1 font-display text-[15px] font-semibold tracking-[-0.015em] text-ink-100 hover:bg-ink-850 sm:max-w-[210px] sm:text-[14.5px]"
             >
-              <span className="truncate">{data?.project.name || 'Project'}</span>
+              {canvas?.project.name || '…'}
             </button>
           )}
-          <span className="mx-1 h-5 w-px bg-ink-700" />
-          <span className="mx-1 h-5 w-px bg-ink-700" />
 
-          <div className="relative flex items-center">
-            <select
-              value={data?.environment.id || ''}
-              onChange={(e) => {
-                setEnvId(e.target.value);
-                setSelectedId(null);
-                setProjectSettings(false);
-              }}
-              className="h-8 cursor-pointer appearance-none rounded-lg bg-transparent pl-2 pr-7 text-[13px] font-medium text-ink-200 transition-colors duration-150 hover:bg-ink-800 focus:bg-ink-800"
-              title="Environment"
-            >
-              {(data?.environments || []).map((env) => (
-                <option key={env.id} value={env.id} className="bg-ink-850 text-ink-100">
-                  {env.name}
-                </option>
-              ))}
-            </select>
-            <ChevronDown size={13} className="pointer-events-none absolute right-2 text-ink-500" />
-          </div>
+          <span className="h-5 w-px bg-ink-700" />
 
-          <button
-            onClick={createEnv}
-            className="hidden h-8 items-center gap-1 rounded-lg px-2 text-[12px] text-ink-400 transition-colors duration-150 hover:bg-ink-800 hover:text-ink-100 sm:flex"
-            title="New environment"
-          >
-            <Plus size={13} /> Env
-          </button>
-          {data && !data.environment.is_default && (
+          {/* Environment dropdown */}
+          <div className="relative">
             <button
-              onClick={deleteEnv}
-              className="rounded-md p-1.5 text-ink-500 transition-colors duration-150 hover:bg-err-950 hover:text-err-300"
-              title="Delete environment"
+              onClick={() => setEnvMenuOpen((v) => !v)}
+              className="flex h-8 items-center gap-1.5 rounded-[8px] border border-ink-700 bg-ink-850 px-2.5 text-[12px] font-medium text-ink-200 hover:bg-ink-800"
             >
-              <Trash2 size={13} />
+              <span className="h-1.5 w-1.5 rounded-full bg-ok-400" />
+              <span className="max-w-[90px] truncate sm:max-w-[140px]">
+                {canvas?.environment.name || 'production'}
+              </span>
+              <ChevronDown className="h-3.5 w-3.5 text-ink-500" />
             </button>
-          )}
+            {envMenuOpen && canvas && (
+              <div
+                onMouseLeave={() => setEnvMenuOpen(false)}
+                className="animate-slide-down absolute left-0 top-10 z-50 w-[210px] rounded-[11px] border border-ink-700 bg-ink-850 p-1.5 shadow-2xl"
+              >
+                {canvas.environments.map((env) => (
+                  <div
+                    key={env.id}
+                    className={`flex items-center justify-between rounded-[8px] px-2.5 py-1.5 text-[12.5px] ${
+                      env.id === canvas.environment.id
+                        ? 'bg-brand-50/70 text-ink-100'
+                        : 'text-ink-300 hover:bg-ink-800'
+                    }`}
+                  >
+                    <button
+                      onClick={() => {
+                        setEnvId(env.id);
+                        setEnvMenuOpen(false);
+                      }}
+                      className="flex-1 truncate text-left"
+                    >
+                      {env.name}
+                    </button>
+                    {!env.is_default && (
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setEnvMenuOpen(false);
+                          setDeleteEnvTarget({ id: env.id, name: env.name });
+                        }}
+                        className="rounded p-0.5 text-ink-500 hover:text-err-300"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+                <button
+                  onClick={() => {
+                    setEnvMenuOpen(false);
+                    setCreateEnvOpen(true);
+                  }}
+                  className="mt-1 flex w-full items-center gap-1.5 rounded-[8px] border-t border-ink-700 px-2.5 py-2 text-[12px] font-medium text-brand-300 hover:bg-ink-800"
+                >
+                  <Plus className="h-3.5 w-3.5" /> New environment
+                </button>
+              </div>
+            )}
+          </div>
         </div>
 
-        {/* Project tabs */}
+        {/* Center Tabs */}
         <nav className="hidden h-full items-center gap-5 lg:flex">
-          {(
-            [
-              ['architecture', 'Architecture'],
-              ['observability', 'Observability'],
-              ['logs', 'Logs'],
-              ['settings', 'Settings'],
-            ] as [TopTab, string][]
-          ).map(([key, label]) => (
+          {[
+            {
+              id: 'architecture',
+              label: 'Architecture',
+              onClick: () => {
+                setSettingsOpen(false);
+                setLogs((l) => ({ ...l, open: false }));
+              },
+            },
+            {
+              id: 'observability',
+              label: 'Observability',
+              onClick: () => {
+                if (selectedServiceId) {
+                  setInspectorTab('metrics');
+                } else if (canvas?.services[0]) {
+                  setSelectedServiceId(canvas.services[0].id);
+                  setInspectorTab('metrics');
+                } else {
+                  navigate('/observability');
+                }
+              },
+            },
+            {
+              id: 'logs',
+              label: 'Logs',
+              onClick: () => {
+                const target =
+                  canvas?.services.find((s) => s.id === selectedServiceId) || canvas?.services[0];
+                if (target) {
+                  setLogs({
+                    open: true,
+                    serviceId: target.id,
+                    serviceName: target.name,
+                    deploymentId: target.latestDeployment?.id || null,
+                    mode: target.status === 'active' ? 'runtime' : 'build',
+                  });
+                } else {
+                  toast.info('Add a service first to view logs');
+                }
+              },
+            },
+            {
+              id: 'settings',
+              label: 'Settings',
+              onClick: () => {
+                setSelectedServiceId(null);
+                setSettingsOpen(true);
+              },
+            },
+          ].map((t) => (
             <button
-              key={key}
-              onClick={() => onTopTab(key)}
-              data-active={activeTopTab === key}
-              className={`tab-underline relative flex h-full items-center text-[13px] transition-colors duration-150 ${
-                activeTopTab === key ? 'font-medium text-ink-100' : 'text-ink-400 hover:text-ink-200'
+              key={t.id}
+              data-active={activeTopTab === t.id}
+              onClick={t.onClick}
+              className={`tab-underline relative flex h-full items-center text-[13px] font-medium transition ${
+                activeTopTab === t.id ? 'text-ink-100' : 'text-ink-400 hover:text-ink-100'
               }`}
             >
-              {label}
+              {t.label}
             </button>
           ))}
         </nav>
 
-        <div className="flex items-center gap-2">
+        {/* Right Controls */}
+        <div className="flex items-center gap-1.5 sm:gap-2">
           <button
             onClick={() => setPaletteOpen(true)}
-            className="hidden h-8 items-center gap-1.5 rounded-lg border border-ink-700 px-2.5 text-[12px] text-ink-400 transition-colors duration-150 hover:border-ink-600 hover:text-ink-100 sm:flex"
-            title="Command palette"
+            className="hidden h-8 items-center gap-2 rounded-[8px] border border-ink-700 bg-ink-850 px-2 text-[12px] text-ink-400 transition hover:border-ink-600 hover:text-ink-100 sm:px-2.5 md:flex"
           >
-            <Search size={13} />
-            <span>Quick actions</span>
-            <span className="ml-1 flex items-center gap-0.5 text-[10px] text-ink-500">
-              <Command size={10} /> K
-            </span>
+            <Search className="h-3.5 w-3.5" />
+            <span className="hidden md:inline">Quick actions</span>
+            <kbd className="hidden rounded border border-ink-700 bg-ink-800 px-1 py-0.5 font-mono text-[9.5px] md:inline">
+              ⌘K
+            </kbd>
           </button>
+
+          <button
+            onClick={() => void shareLink()}
+            title="Share project link"
+            className="hidden h-8 items-center gap-1.5 rounded-[8px] border border-ink-700 bg-ink-850 px-2.5 text-[12px] text-ink-300 hover:bg-ink-800 sm:inline-flex"
+          >
+            <Share2 className="h-3.5 w-3.5" />
+          </button>
+
           <button
             onClick={() => {
-              void navigator.clipboard?.writeText(window.location.href);
-              setToast('Project link copied.');
+              setNewSource('repo');
+              setNewOpen(true);
             }}
-            className="hidden h-8 items-center gap-1.5 rounded-lg px-2 text-[12px] text-ink-400 transition-colors duration-150 hover:bg-ink-800 hover:text-ink-100 md:flex"
+            className="btn-primary btn-sheen hidden h-8 items-center gap-1 rounded-[9px] px-3 text-[12px] font-semibold text-ink-950 md:inline-flex"
           >
-            <Share2 size={13} /> Share
+            <Plus className="h-3.5 w-3.5" /> Create
           </button>
-          <button
-            onClick={() => setModal({ open: true, mode: 'image' })}
-            className="flex h-8 items-center gap-1.5 rounded-lg border border-ink-600 bg-ink-800 px-2.5 text-[13px] font-medium text-ink-100 transition-colors duration-150 hover:border-ink-500 hover:bg-ink-750 sm:px-3"
-          >
-            <Plus size={14} /> Create
-          </button>
-          <span className="hidden h-8 w-8 items-center justify-center rounded-full border border-ink-700 bg-ink-800 text-[11px] font-semibold text-ink-200 sm:flex">
-            A
-          </span>
+
+          {/* User menu */}
+          <div className="relative">
+            <button
+              onClick={() => setUserMenuOpen((v) => !v)}
+              aria-label="Workspace menu"
+              className="flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br from-brand-400/35 to-brand-600/35 text-[12px] font-semibold text-brand-300 ring-1 ring-brand-400/30"
+            >
+              {userInitial}
+            </button>
+            {userMenuOpen && (
+              <div
+                onMouseLeave={() => setUserMenuOpen(false)}
+                className="animate-slide-down absolute right-0 top-10 z-50 w-[196px] rounded-[11px] border border-ink-700 bg-ink-850 p-1.5 shadow-2xl"
+              >
+                <div className="border-b border-ink-700 px-2.5 py-1.5 text-[11px] text-ink-500">
+                  Signed in as <strong className="text-ink-200">{user?.user || 'admin'}</strong>
+                </div>
+                {[
+                  { label: 'Projects', path: '/', icon: Box },
+                  { label: 'Templates', path: '/templates', icon: Sparkles },
+                  { label: 'Activity', path: '/activity', icon: Activity },
+                  { label: 'Observability', path: '/observability', icon: LayoutGrid },
+                  { label: 'Database health', path: '/health', icon: HeartPulse },
+                ].map((m) => {
+                  const Icon = m.icon;
+                  return (
+                    <button
+                      key={m.path}
+                      onClick={() => {
+                        setUserMenuOpen(false);
+                        navigate(m.path);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-[12px] text-ink-300 hover:bg-ink-800 hover:text-ink-100"
+                    >
+                      <Icon className="h-3.5 w-3.5 text-ink-500" /> {m.label}
+                    </button>
+                  );
+                })}
+                <button
+                  onClick={() => {
+                    setUserMenuOpen(false);
+                    setShortcutsOpen(true);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-[12px] text-ink-300 hover:bg-ink-800 hover:text-ink-100"
+                >
+                  <Keyboard className="h-3.5 w-3.5 text-ink-500" /> Shortcuts (?)
+                </button>
+                <button
+                  onClick={() => void logout()}
+                  className="mt-1 flex w-full items-center gap-2 rounded-[7px] border-t border-ink-700 px-2.5 py-2 text-[12px] text-err-300 hover:bg-err-950/60"
+                >
+                  <LogOut className="h-3.5 w-3.5" /> Sign out
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </header>
 
-      {/* Canvas */}
+      {/* Canvas Area */}
       <div className="canvas-surface relative flex-1 overflow-hidden">
-        <div className="nebula" />
         <div
-          className={`absolute inset-0 transition-all duration-300 ease-[cubic-bezier(.2,.8,.2,1)] ${
-            selected ? 'scale-[0.975] opacity-80' : ''
+          className={`h-full w-full transition duration-300 ${
+            selectedServiceId || settingsOpen ? 'opacity-65 scale-[0.985]' : 'opacity-100 scale-100'
           }`}
         >
-          {error && (
-            <div className="animate-pop-in absolute inset-x-0 top-4 z-20 mx-auto w-fit rounded-lg border border-err-400/30 bg-err-950 px-3.5 py-2 text-[12px] text-err-300">
-              {error}
-            </div>
-          )}
           <ReactFlow
             nodes={nodes}
             edges={edges}
             nodeTypes={nodeTypes}
             edgeTypes={edgeTypes}
+            snapToGrid={snapToGrid}
+            snapGrid={[20, 20]}
             onNodesChange={onNodesChange}
             onEdgesChange={onEdgesChange}
-            onEdgesDelete={onEdgesDelete}
             onConnect={onConnect}
+            onEdgesDelete={onEdgesDelete}
             onNodeDragStop={onNodeDragStop}
-            onNodeClick={(_e, node) => {
-              setProjectSettings(false);
-              setSelectedId(node.id);
-              setInspectorTab('deployments');
+            onNodeClick={(_, node) => {
+              setSettingsOpen(false);
+              setSelectedServiceId(node.id);
             }}
             onPaneClick={() => {
-              setSelectedId(null);
-              setProjectSettings(false);
+              setSelectedServiceId(null);
             }}
-            onInit={(inst) => {
-              rfRef.current = inst;
-            }}
-            fitView
-            fitViewOptions={{ padding: 0.35, maxZoom: 1.05 }}
-            minZoom={0.3}
-            maxZoom={1.6}
-            proOptions={{ hideAttribution: true }}
             deleteKeyCode={['Backspace', 'Delete']}
-            className="!bg-transparent"
-            colorMode="dark"
+            proOptions={{ hideAttribution: true }}
+            minZoom={0.25}
+            maxZoom={1.75}
           >
-            <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="#38344f" />
+            {showMinimap && (
+              <MiniMap
+                position="bottom-right"
+                nodeColor="#f5f5f7"
+                maskColor="rgba(9,9,11,0.78)"
+                className="!rounded-[12px] !border !border-ink-700 !bg-ink-900"
+              />
+            )}
           </ReactFlow>
         </div>
 
-        {/* Left floating canvas toolbar */}
-        <div className="animate-pop-in absolute left-3 top-3 z-10 flex flex-col gap-2 sm:left-4 sm:top-4" style={{ animationDelay: '80ms' }}>
-          <button
-            onClick={() => rfRef.current?.fitView({ padding: 0.35, duration: 400 })}
-            title="Fit view"
-            className="glass flex h-9 w-9 items-center justify-center rounded-[10px] text-ink-300 transition-colors duration-150 hover:text-ink-100"
-          >
-            <Maximize2 size={14} />
-          </button>
-          <div className="glass flex flex-col overflow-hidden rounded-[10px]">
-            <button
-              onClick={() => rfRef.current?.zoomIn({ duration: 200 })}
-              title="Zoom in"
-              className="flex h-9 w-9 items-center justify-center text-ink-300 transition-colors duration-150 hover:bg-white/5 hover:text-ink-100"
-            >
-              <Plus size={15} />
-            </button>
-            <div className="mx-2 h-px bg-white/10" />
-            <button
-              onClick={() => rfRef.current?.zoomOut({ duration: 200 })}
-              title="Zoom out"
-              className="flex h-9 w-9 items-center justify-center text-ink-300 transition-colors duration-150 hover:bg-white/5 hover:text-ink-100"
-            >
-              <Minus size={15} />
-            </button>
-          </div>
+        {/* Floating left canvas toolbar */}
+        <div className="glass absolute left-3 top-3 z-20 flex flex-col overflow-hidden rounded-[11px] sm:left-4 sm:top-4">
+          {[
+            { icon: Maximize2, title: 'Fit view (F)', onClick: () => rf.fitView({ padding: 0.25, maxZoom: 1, duration: 250 }) },
+            { icon: Plus, title: 'Zoom in', onClick: () => rf.zoomIn({ duration: 180 }) },
+            { icon: Minus, title: 'Zoom out', onClick: () => rf.zoomOut({ duration: 180 }) },
+            { icon: LayoutGrid, title: 'Auto-layout (L)', onClick: () => void autoLayout() },
+            {
+              icon: MapIcon,
+              title: 'Toggle minimap',
+              active: showMinimap,
+              onClick: () => setShowMinimap((v) => !v),
+            },
+          ].map((btn, i) => {
+            const Icon = btn.icon;
+            return (
+              <button
+                key={i}
+                onClick={btn.onClick}
+                title={btn.title}
+                aria-label={btn.title}
+                className={`flex h-9 w-9 items-center justify-center border-b border-ink-700/60 transition last:border-b-0 ${
+                  btn.active
+                    ? 'bg-brand-50 text-brand-300'
+                    : 'text-ink-300 hover:bg-ink-800 hover:text-ink-100'
+                }`}
+              >
+                <Icon className="h-4 w-4" />
+              </button>
+            );
+          })}
         </div>
 
-        {/* Environment chip */}
-        {data && (
-          <div className="glass animate-pop-in absolute bottom-4 left-4 z-10 hidden items-center gap-2 rounded-lg px-2.5 py-1.5 text-[11px] text-ink-400 sm:flex">
-            <span className="h-1.5 w-1.5 rounded-full bg-ok-400 status-pulse" />
-            <span className="font-medium text-ink-200">{data.environment.name}</span>
-            <span className="text-ink-600">·</span>
-            <span className="font-mono text-[10px]">*.railway.internal</span>
-          </div>
-        )}
-
-        {/* Right activity panel */}
-        {data && data.services.length > 0 && !selected && (
-          <aside
-            className="glass animate-pop-in absolute inset-x-3 bottom-3 z-10 overflow-hidden rounded-[14px] sm:inset-x-auto sm:bottom-auto sm:right-4 sm:top-4 sm:w-[300px]"
-            style={{ animationDelay: '120ms' }}
-          >
-            <button
-              onClick={() => setActivityOpen((o) => !o)}
-              className="flex w-full items-center gap-2.5 px-4 py-3 text-left"
-            >
-              <Activity size={15} className="text-brand-400" />
-              <span className="flex-1 text-[13px] font-semibold text-ink-100">Activity</span>
-              {activityOpen ? <ChevronUp size={14} className="text-ink-400" /> : <ChevronDown size={14} className="text-ink-400" />}
-            </button>
-            {activityOpen && (
-              <div className="animate-fade-in max-h-[32vh] overflow-y-auto border-t border-white/10 px-4 py-1.5 sm:max-h-[52vh]">
-                {activity.length === 0 && (
-                  <div className="py-5 text-center text-[12px] text-ink-500">No activity yet.</div>
-                )}
-                {activity.map((a) => (
-                  <div key={a.id} className="flex gap-2.5 py-2.5">
-                    <span className="mt-0.5 shrink-0">
-                      {a.status === 'active' ? (
-                        <CheckCircle2 size={14} className="text-ok-400" />
-                      ) : a.status === 'failed' || a.status === 'crashed' ? (
-                        <XCircle size={14} className="text-err-400" />
-                      ) : a.status === 'building' || a.status === 'deploying' || a.status === 'queued' ? (
-                        <Loader2 size={14} className="spin-slow text-info-400" />
-                      ) : a.status === 'stopped' ? (
-                        <Moon size={14} className="text-warn-400" />
-                      ) : (
-                        <Clock size={14} className="text-brand-400" />
-                      )}
-                    </span>
-                    <div className="min-w-0">
-                      <div className="truncate text-[12.5px] font-medium text-ink-100">{a.service}</div>
-                      <div className="text-[12px] text-ink-400">
-                        {a.status === 'active'
-                          ? 'Deployment active'
-                          : a.status === 'stopped'
-                            ? 'Deployment slept'
-                            : a.status === 'failed' || a.status === 'crashed'
-                              ? 'Deployment failed'
-                              : a.status === 'building'
-                                ? 'Deployment building'
-                                : a.status === 'deploying'
-                                  ? 'Deployment deploying'
-                                  : `Deployment ${a.status}`}
-                      </div>
-                      <div className="mt-0.5 text-[11px] text-ink-500">{timeAgo(a.when)}</div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </aside>
-        )}
-
-        {/* Empty state */}
-        {data && data.services.length === 0 && (
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center overflow-y-auto p-4">
-            <div className="node-card pointer-events-auto w-full max-w-[420px] overflow-hidden rounded-[14px] border border-ink-700 bg-ink-850/95 shadow-[0_24px_60px_rgba(5,3,12,0.55)]">
-              <div className="relative border-b border-ink-700 px-5 py-4">
-                <div className="canvas-dots opacity-60" />
-                <div className="relative">
-                  <h2 className="font-display text-[18px] font-semibold tracking-[-0.015em] text-ink-100">
-                    Add a Service
-                  </h2>
-                  <p className="mt-1 text-[12px] leading-5 text-ink-400">
-                    Deploy from a Docker image or Git repository, or provision a database in one click.
-                  </p>
-                </div>
-              </div>
-              <div className="space-y-1 p-3">
-                <EmptyOption
-                  icon={<Box size={16} />}
-                  title="Docker Image"
-                  subtitle="Deploy any public image by name or tag"
-                  onClick={() => setModal({ open: true, mode: 'image' })}
-                />
-                <EmptyOption
-                  icon={<GitBranch size={16} />}
-                  title="Git Repository"
-                  subtitle="Build with a Dockerfile or zero-config"
-                  onClick={() => setModal({ open: true, mode: 'repo' })}
-                />
-                {templates.map((t) => (
-                  <EmptyOption
-                    key={t.id}
-                    icon={t.id === 'redis' ? <Zap size={16} /> : <Database size={16} />}
-                    title={t.label}
-                    subtitle={t.description}
-                    onClick={() => addTemplate(t.id)}
-                  />
-                ))}
+        {/* Empty Canvas State */}
+        {canvas && canvas.services.length === 0 && (
+          <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center p-4">
+            <div className="glass pointer-events-auto w-full max-w-[440px] rounded-[16px] p-6 text-center">
+              <Logo size={36} className="mx-auto" />
+              <h2 className="mt-3 font-display text-[20px] font-semibold text-ink-100">
+                Add your first service
+              </h2>
+              <p className="mt-1 text-[13px] text-ink-400">
+                Deploy a Git repository, pull a Docker image, or spin up a managed database in seconds.
+              </p>
+              <div className="mt-5 grid grid-cols-1 gap-2 sm:grid-cols-3">
+                <button
+                  onClick={() => {
+                    setNewSource('repo');
+                    setNewOpen(true);
+                  }}
+                  className="flex flex-col items-center gap-1.5 rounded-[11px] border border-ink-700 bg-ink-850 p-3 text-[12px] font-medium text-ink-100 transition hover:border-brand-400/50 hover:bg-ink-800"
+                >
+                  <GitBranch className="h-4 w-4 text-info-300" /> Git Repo
+                </button>
+                <button
+                  onClick={() => {
+                    setNewSource('image');
+                    setNewOpen(true);
+                  }}
+                  className="flex flex-col items-center gap-1.5 rounded-[11px] border border-ink-700 bg-ink-850 p-3 text-[12px] font-medium text-ink-100 transition hover:border-brand-400/50 hover:bg-ink-800"
+                >
+                  <Box className="h-4 w-4 text-brand-300" /> Image
+                </button>
+                <button
+                  onClick={() => {
+                    setNewSource('template');
+                    setNewOpen(true);
+                  }}
+                  className="flex flex-col items-center gap-1.5 rounded-[11px] border border-ink-700 bg-ink-850 p-3 text-[12px] font-medium text-ink-100 transition hover:border-brand-400/50 hover:bg-ink-800"
+                >
+                  <Database className="h-4 w-4 text-ok-300" /> Database
+                </button>
               </div>
             </div>
           </div>
         )}
 
-        {/* Subtle canvas hint */}
-        {data && data.services.length > 0 && !selected && (
-          <div className="pointer-events-none absolute bottom-4 left-1/2 z-10 hidden -translate-x-1/2 whitespace-nowrap text-[11px] text-ink-500 lg:block">
-            Drag a handle to another service to link them · Select a link and press Backspace to remove it
+        {/* Collapsible Glass Activity Panel */}
+        {canvas && canvas.services.length > 0 && !selectedServiceId && !settingsOpen && (
+          <div className="glass absolute right-3 top-3 z-20 hidden w-[290px] overflow-hidden rounded-[13px] md:block sm:right-4 sm:top-4">
+            <button
+              onClick={() => setActivityOpen((v) => !v)}
+              className="flex w-full items-center justify-between px-3.5 py-2.5 text-[12.5px] font-semibold text-ink-100"
+            >
+              <span className="flex items-center gap-2">
+                <Activity className="h-3.5 w-3.5 text-brand-300" /> Activity
+                <span className="rounded bg-ink-750 px-1.5 py-0.5 font-mono text-[9.5px] text-ink-400">
+                  {activityRows.length}
+                </span>
+              </span>
+              {activityOpen ? (
+                <ChevronUp className="h-3.5 w-3.5 text-ink-500" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5 text-ink-500" />
+              )}
+            </button>
+            {activityOpen && (
+              <div className="max-h-[300px] space-y-0.5 overflow-y-auto border-t border-ink-700/60 p-2">
+                {activityRows.length === 0 ? (
+                  <p className="py-4 text-center text-[11.5px] text-ink-500">No deployments yet.</p>
+                ) : (
+                  activityRows.slice(0, 8).map((d) => {
+                    const st = statusStyle(d.status);
+                    return (
+                      <button
+                        key={d.id}
+                        onClick={() => {
+                          setSelectedServiceId(d.service_id);
+                          setInspectorTab('deployments');
+                        }}
+                        className="flex w-full items-start gap-2.5 rounded-[8px] px-2.5 py-2 text-left transition hover:bg-ink-800/80"
+                      >
+                        <span
+                          className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${st.dot} ${
+                            ['building', 'deploying', 'queued'].includes(d.status) ? 'animate-breathe' : ''
+                          }`}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-[12px] font-medium text-ink-100">
+                            {d.service_name || 'service'}
+                          </div>
+                          <div className="truncate text-[11px] text-ink-400">
+                            {st.label} · {timeAgo(d.finished_at || d.created_at)}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            )}
           </div>
         )}
 
+        {/* Bottom Status Bar */}
+        <div className="pointer-events-none absolute bottom-3 left-3 right-3 z-10 hidden items-center justify-between text-[11px] text-ink-500 sm:flex">
+          <div className="glass pointer-events-auto flex items-center gap-2 rounded-full px-3 py-1">
+            <span className="h-1.5 w-1.5 rounded-full bg-ok-400" />
+            <span className="font-medium text-ink-200">{canvas?.environment.name || 'production'}</span>
+            <span className="font-mono text-ink-500">*.railway.internal</span>
+            <span className="mx-1 h-3 w-px bg-ink-700" />
+            <button
+              onClick={() => setSnapToGrid((v) => !v)}
+              className={`font-mono text-[10px] ${snapToGrid ? 'text-brand-300' : 'text-ink-500 hover:text-ink-300'}`}
+            >
+              snap:{snapToGrid ? 'on' : 'off'}
+            </button>
+          </div>
+          <span className="hidden lg:inline">
+            Drag handle → handle to link · Select link + Backspace to delete · Press ? for shortcuts
+          </span>
+        </div>
+
+        {/* Phone Floating iOS Project Dock */}
+        <div
+          className="fixed inset-x-0 z-30 flex justify-center px-3 lg:hidden"
+          style={{ bottom: 'max(12px, env(safe-area-inset-bottom))' }}
+        >
+          <nav
+            aria-label="Project mobile dock"
+            className="ios-dock flex w-full max-w-[400px] items-center justify-between gap-1 rounded-[26px] p-1.5"
+          >
+            <button
+              onClick={() => navigate('/')}
+              className="dock-item flex flex-1 flex-col items-center gap-0.5 rounded-[19px] py-2 text-ink-400 hover:text-white"
+            >
+              <ChevronLeft className="h-[18px] w-[18px]" />
+              <span className="text-[9.5px] font-medium leading-none">Home</span>
+            </button>
+            <button
+              onClick={() => {
+                setSettingsOpen(false);
+                setSelectedServiceId(null);
+                rf.fitView({ padding: 0.25, maxZoom: 1, duration: 250 });
+              }}
+              className={`dock-item flex flex-1 flex-col items-center gap-0.5 rounded-[19px] py-2 transition ${
+                !selectedServiceId && !settingsOpen
+                  ? 'bg-white/[0.14] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
+                  : 'text-ink-400 hover:text-white'
+              }`}
+            >
+              <LayoutGrid className="h-[18px] w-[18px]" />
+              <span className="text-[9.5px] font-medium leading-none">Canvas</span>
+            </button>
+            <button
+              onClick={() => setPaletteOpen(true)}
+              className="dock-item flex flex-1 flex-col items-center gap-0.5 rounded-[19px] py-2 text-ink-400 hover:text-white"
+            >
+              <Search className="h-[18px] w-[18px]" />
+              <span className="text-[9.5px] font-medium leading-none">Jump</span>
+            </button>
+            <button
+              onClick={() => {
+                setSelectedServiceId(null);
+                setSettingsOpen(true);
+              }}
+              className={`dock-item flex flex-1 flex-col items-center gap-0.5 rounded-[19px] py-2 transition ${
+                settingsOpen
+                  ? 'bg-white/[0.14] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
+                  : 'text-ink-400 hover:text-white'
+              }`}
+            >
+              <Settings className="h-[18px] w-[18px]" />
+              <span className="text-[9.5px] font-medium leading-none">Settings</span>
+            </button>
+            <button
+              onClick={() => {
+                setNewSource('repo');
+                setNewOpen(true);
+              }}
+              aria-label="Add service"
+              className="btn-primary flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-ink-950 shadow-[0_4px_16px_rgba(255,255,255,0.25)]"
+            >
+              <Plus className="h-5 w-5 stroke-[2.3]" />
+            </button>
+          </nav>
+        </div>
       </div>
 
-      {selected && data && (
+      {/* Inspector Drawer */}
+      {selectedServiceId && canvas?.environment && (
         <Inspector
-          key={selected.id}
-          serviceId={selected.id}
-          environmentId={data.environment.id}
-          envName={data.environment.name}
+          serviceId={selectedServiceId}
+          environmentId={canvas.environment.id}
           tab={inspectorTab}
           onTabChange={setInspectorTab}
-          onClose={() => setSelectedId(null)}
-          onChanged={() => void load()}
-          onOpenLogs={(deploymentId, isActive, title) =>
-            setLogs({ deploymentId, serviceId: selected.id, isActive, title })
-          }
-        />
-      )}
-
-      {projectSettings && data && (
-        <ProjectSettings
-          data={data}
-          onClose={() => setProjectSettings(false)}
-          onChanged={() => void load()}
-          onSelectEnv={(eid) => {
-            setEnvId(eid);
-            setSelectedId(null);
+          onClose={() => setSelectedServiceId(null)}
+          onOpenLogs={(deploymentId, mode) => {
+            const svc = canvas.services.find((s) => s.id === selectedServiceId);
+            setLogs({
+              open: true,
+              serviceId: selectedServiceId,
+              serviceName: svc?.name || 'service',
+              deploymentId,
+              mode,
+            });
+          }}
+          onMutated={() => void load()}
+          onDeleted={() => {
+            setSelectedServiceId(null);
+            void load();
+          }}
+          onCloned={(newId) => {
+            void load().then(() => setSelectedServiceId(newId));
           }}
         />
       )}
 
-      {palette}
+      {/* Project Settings Drawer */}
+      {canvas && (
+        <ProjectSettings
+          open={settingsOpen}
+          onClose={() => setSettingsOpen(false)}
+          project={canvas.project}
+          environments={canvas.environments}
+          currentEnvId={canvas.environment.id}
+          onSelectEnv={(nextId) => setEnvId(nextId)}
+          onChanged={() => {
+            void load();
+            void refreshProjects();
+          }}
+          onDeleted={() => {
+            void refreshProjects();
+            navigate('/');
+          }}
+        />
+      )}
 
-      <NewServiceModal
-        open={modal.open}
-        initialMode={modal.mode}
-        projectId={id!}
-        environmentId={data?.environment.id || ''}
-        nextPos={nextPos}
-        onClose={() => setModal((m) => ({ ...m, open: false }))}
-        onCreated={(svc) => {
-          void load();
-          setSelectedId(svc.id);
-          setToast('Service created — deployment queued.');
+      {/* Modals & Palette */}
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        templates={templates}
+        environments={canvas?.environments || []}
+        currentEnvId={canvas?.environment.id}
+        services={canvas?.services || []}
+        onSelectService={(sid, t) => {
+          setSettingsOpen(false);
+          setSelectedServiceId(sid);
+          if (t) setInspectorTab(t);
         }}
+        onServiceAction={(sid, action) => void handleQuickAction(sid, action)}
+        onAddRepo={() => {
+          setNewSource('repo');
+          setNewOpen(true);
+        }}
+        onAddImage={() => {
+          setNewSource('image');
+          setNewOpen(true);
+        }}
+        onAddTemplate={(tpl) => void addTemplate(tpl)}
+        onSwitchEnv={(nextEnvId) => setEnvId(nextEnvId)}
+        onCreateEnv={() => setCreateEnvOpen(true)}
+        onOpenSettings={() => {
+          setSelectedServiceId(null);
+          setSettingsOpen(true);
+        }}
+        onFitView={() => rf.fitView({ padding: 0.25, maxZoom: 1, duration: 250 })}
+        onAutoLayout={() => void autoLayout()}
+        onDashboard={() => navigate('/')}
       />
 
-      {logs && data && (
-        <LogsModal
-          deploymentId={logs.deploymentId}
-          serviceId={logs.serviceId}
-          environmentId={data.environment.id}
-          title={logs.title}
-          isActive={logs.isActive}
-          onClose={() => setLogs(null)}
+      {canvas && (
+        <NewServiceModal
+          open={newOpen}
+          onClose={() => setNewOpen(false)}
+          projectId={canvas.project.id}
+          environmentId={canvas.environment.id}
+          initialSource={newSource}
+          initialPos={nextPos}
+          templates={templates}
+          onCreated={(svc, deploymentId) => {
+            void load();
+            setSelectedServiceId(svc.id);
+            setInspectorTab('deployments');
+            if (deploymentId) {
+              setLogs({
+                open: true,
+                serviceId: svc.id,
+                serviceName: svc.name,
+                deploymentId,
+                mode: 'build',
+              });
+            }
+          }}
         />
+      )}
+
+      {canvas && (
+        <LogsModal
+          open={logs.open}
+          onClose={() => setLogs((l) => ({ ...l, open: false }))}
+          serviceId={logs.serviceId}
+          serviceName={logs.serviceName}
+          environmentId={canvas.environment.id}
+          deploymentId={logs.deploymentId}
+          initialMode={logs.mode}
+        />
+      )}
+
+      <PromptDialog
+        open={createEnvOpen}
+        title="New environment"
+        description="Environments isolate deployments, variables, domains, and private networking."
+        label="Environment name"
+        placeholder="staging"
+        confirmLabel="Create environment"
+        onConfirm={(val) => void createEnv(val)}
+        onCancel={() => setCreateEnvOpen(false)}
+      />
+
+      <ConfirmDialog
+        open={deleteEnvTarget !== null}
+        title={`Delete environment “${deleteEnvTarget?.name || ''}”?`}
+        description="Stops and removes all containers, volumes, and network resources for this environment."
+        confirmLabel="Delete environment"
+        danger
+        onConfirm={() => void deleteEnv()}
+        onCancel={() => setDeleteEnvTarget(null)}
+      />
+
+      {/* Keyboard shortcuts modal */}
+      {shortcutsOpen && (
+        <div
+          className="animate-fade-in fixed inset-0 z-[70] flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm"
+          onClick={() => setShortcutsOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Keyboard shortcuts"
+            onClick={(e) => e.stopPropagation()}
+            className="animate-pop-in w-full max-w-[380px] rounded-[14px] border border-ink-700 bg-ink-850 p-5 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-[16px] font-semibold text-ink-100">
+                Keyboard shortcuts
+              </h2>
+              <button onClick={() => setShortcutsOpen(false)} className="text-ink-400 hover:text-ink-100">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="mt-4 space-y-2 text-[12.5px]">
+              {[
+                ['⌘ / Ctrl + K', 'Command palette'],
+                ['N', 'Add new service'],
+                ['F', 'Fit canvas to view'],
+                ['L', 'Auto-layout services'],
+                ['Backspace', 'Delete selected edge'],
+                ['Esc', 'Close drawer / modal'],
+                ['?', 'Toggle this cheat sheet'],
+              ].map(([k, desc]) => (
+                <div key={k} className="flex items-center justify-between border-b border-ink-700/50 pb-2 last:border-0">
+                  <span className="text-ink-300">{desc}</span>
+                  <kbd className="rounded border border-ink-700 bg-ink-900 px-2 py-0.5 font-mono text-[10.5px] text-brand-300">
+                    {k}
+                  </kbd>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );
 }
 
-function EmptyOption({
-  icon,
-  title,
-  subtitle,
-  onClick,
-}: {
-  icon: React.ReactNode;
-  title: string;
-  subtitle: string;
-  onClick: () => void;
-}) {
+export default function ProjectPage() {
   return (
-    <button
-      onClick={onClick}
-      className="group flex w-full items-center gap-3 rounded-[10px] px-2.5 py-2.5 text-left transition-colors duration-150 hover:bg-ink-800"
-    >
-      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-ink-700 bg-ink-800 text-ink-300 transition-colors duration-150 group-hover:border-ink-600 group-hover:text-ink-100">
-        {icon}
-      </span>
-      <span className="min-w-0">
-        <span className="block truncate text-[13px] font-medium text-ink-100">{title}</span>
-        <span className="block truncate text-[11px] text-ink-500">{subtitle}</span>
-      </span>
-    </button>
+    <ReactFlowProvider>
+      <ProjectCanvasInner />
+    </ReactFlowProvider>
   );
 }

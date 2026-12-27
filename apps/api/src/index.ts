@@ -21,6 +21,27 @@ import { healthRoutes } from './routes/health.js';
 import { detectRoutes } from './routes/detect.js';
 import { insightRoutes } from './routes/insights.js';
 import { getTunnelStatus, startCloudflareTunnelWatchdog } from './lib/tunnel.js';
+import { cancelDeployment } from './lib/deploy.js';
+import { recordAudit } from './lib/audit.js';
+
+function parseCookieHeader(header?: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!header) return out;
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx < 0) continue;
+    const k = part.slice(0, idx).trim();
+    const v = part.slice(idx + 1).trim();
+    out[k] = decodeURIComponent(v);
+  }
+  return out;
+}
+
+function isAuthedReq(req: any): boolean {
+  if (req.cookies?.rc_session && verifySessionToken(req.cookies.rc_session)) return true;
+  const parsed = parseCookieHeader(req.headers?.cookie);
+  return Boolean(parsed.rc_session && verifySessionToken(parsed.rc_session));
+}
 
 const app = Fastify({ logger: { level: process.env.LOG_LEVEL || 'info' }, bodyLimit: 5 * 1024 * 1024 });
 
@@ -58,11 +79,12 @@ async function main() {
 
   // ---- auth gate ----
   app.addHook('onRequest', async (req, reply) => {
-    const url = req.raw.url || '';
-    if (!url.startsWith('/api/')) return;
-    if (url === '/api/health' || url.startsWith('/api/auth/login') || url.startsWith('/api/auth/logout')) return;
-    if (url.startsWith('/api/webhooks/')) return;
-    if (verifySessionToken(req.cookies?.rc_session)) return;
+    const rawUrl = req.raw.url || '';
+    const pathname = rawUrl.split('?')[0];
+    if (!pathname.startsWith('/api/')) return;
+    if (PUBLIC_API_PATHS.includes(pathname)) return;
+    if (pathname.startsWith('/api/webhooks/github/')) return;
+    if (isAuthedReq(req)) return;
     return reply.code(401).send({ error: 'Not authenticated' });
   });
 
@@ -118,9 +140,49 @@ async function main() {
 
   app.get('/api/deployments/:id/logs', async (req, reply) => {
     const { id } = req.params as { id: string };
-    const dep = await queryOne('SELECT id FROM deployments WHERE id = $1', [id]);
+    const q = (req.query || {}) as { q?: string; limit?: string; offset?: string; download?: string };
+    const dep = await queryOne('SELECT id, service_id FROM deployments WHERE id = $1', [id]);
     if (!dep) return reply.code(404).send({ error: 'Deployment not found' });
-    return query('SELECT id, message, created_at FROM build_logs WHERE deployment_id = $1 ORDER BY id ASC', [id]);
+    const limit = Math.min(5000, Math.max(1, Number(q.limit || 2000)));
+    const offset = Math.max(0, Number(q.offset || 0));
+    const search = q.q?.trim();
+    const rows = search
+      ? await query(
+          `SELECT id, message, created_at FROM build_logs
+            WHERE deployment_id = $1 AND message ILIKE $2
+            ORDER BY id ASC LIMIT $3 OFFSET $4`,
+          [id, `%${search}%`, limit, offset]
+        )
+      : await query(
+          `SELECT id, message, created_at FROM build_logs
+            WHERE deployment_id = $1
+            ORDER BY id ASC LIMIT $2 OFFSET $3`,
+          [id, limit, offset]
+        );
+    if (q.download === '1') {
+      reply
+        .header('content-type', 'text/plain; charset=utf-8')
+        .header('content-disposition', `attachment; filename="build-${id.slice(0, 8)}.log"`);
+      return rows.map((r: any) => `[${new Date(r.created_at).toISOString()}] ${r.message}`).join('\n');
+    }
+    return rows;
+  });
+
+  app.post('/api/deployments/:id/cancel', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const dep = await queryOne('SELECT * FROM deployments WHERE id = $1', [id]);
+    if (!dep) return reply.code(404).send({ error: 'Deployment not found' });
+    const cancelled = await cancelDeployment(id);
+    if (!cancelled) {
+      return reply.code(409).send({ error: 'Deployment is not currently queued, building, or deploying' });
+    }
+    await recordAudit({
+      action: 'deployment.cancel',
+      targetType: 'deployment',
+      targetId: id,
+      environmentId: dep.environment_id,
+    });
+    return { ok: true };
   });
 
   // Remove a deployment record. Its container is removed first so a deleted
@@ -148,25 +210,28 @@ async function main() {
     return { ok: true };
   });
 
-  // ---- WebSocket: live build logs ----
+  // ---- WebSocket: live build logs (authenticated, race-free subscribe-then-replay) ----
   app.get('/ws/build/:deploymentId', { websocket: true }, async (socket, req) => {
+    if (!isAuthedReq(req)) {
+      socket.send(JSON.stringify({ type: 'error', message: 'Not authenticated' }));
+      socket.close(4401, 'Unauthorized');
+      return;
+    }
     const { deploymentId } = req.params as { deploymentId: string };
     let sub: ReturnType<typeof newRedis> | null = null;
+    let statusTimer: NodeJS.Timeout | null = null;
     try {
-      const history = await query(
-        'SELECT message, created_at FROM build_logs WHERE deployment_id = $1 ORDER BY id ASC',
-        [deploymentId]
-      );
-      for (const row of history) {
-        socket.send(JSON.stringify({ type: 'log', ts: row.created_at, line: row.message, stream: 'build' }));
-      }
-      const dep = await queryOne('SELECT status FROM deployments WHERE id = $1', [deploymentId]);
-      socket.send(JSON.stringify({ type: 'status', status: dep?.status || 'unknown' }));
+      const channel = CHANNELS.buildLogs(deploymentId);
+      const buffered: string[] = [];
+      let replayed = false;
 
       sub = newRedis();
-      const channel = CHANNELS.buildLogs(deploymentId);
       await sub.subscribe(channel);
       sub.on('message', (_ch: string, message: string) => {
+        if (!replayed) {
+          buffered.push(message);
+          return;
+        }
         if (socket.readyState !== 1) return;
         try {
           const parsed = JSON.parse(message);
@@ -175,6 +240,51 @@ async function main() {
           socket.send(JSON.stringify({ type: 'log', ts: new Date().toISOString(), line: message, stream: 'build' }));
         }
       });
+
+      const history = await query(
+        'SELECT message, created_at FROM build_logs WHERE deployment_id = $1 ORDER BY id ASC',
+        [deploymentId]
+      );
+      const seen = new Set<string>();
+      for (const row of history) {
+        seen.add(`${row.message}`);
+        if (socket.readyState === 1) {
+          socket.send(JSON.stringify({ type: 'log', ts: row.created_at, line: row.message, stream: 'build' }));
+        }
+      }
+      replayed = true;
+      for (const msg of buffered) {
+        try {
+          const parsed = JSON.parse(msg);
+          if (seen.has(`${parsed.line}`)) {
+            seen.delete(`${parsed.line}`);
+            continue;
+          }
+          if (socket.readyState === 1) {
+            socket.send(JSON.stringify({ type: 'log', ts: parsed.ts, line: parsed.line, stream: 'build' }));
+          }
+        } catch {
+          /* ignore */
+        }
+      }
+
+      let lastStatus = '';
+      const pushStatus = async () => {
+        const dep = await queryOne('SELECT status FROM deployments WHERE id = $1', [deploymentId]).catch(() => null);
+        const st = dep?.status || 'unknown';
+        if (st !== lastStatus && socket.readyState === 1) {
+          lastStatus = st;
+          socket.send(JSON.stringify({ type: 'status', status: st }));
+        }
+        if (['active', 'failed', 'crashed', 'stopped', 'removed', 'rolled_back'].includes(st) && statusTimer) {
+          clearInterval(statusTimer);
+          statusTimer = null;
+        }
+      };
+      await pushStatus();
+      if (!['active', 'failed', 'crashed', 'stopped', 'removed', 'rolled_back'].includes(lastStatus)) {
+        statusTimer = setInterval(() => void pushStatus(), 1500);
+      }
     } catch (err: any) {
       try {
         socket.send(JSON.stringify({ type: 'error', message: err.message }));
@@ -183,6 +293,10 @@ async function main() {
       }
     }
     const cleanup = () => {
+      if (statusTimer) {
+        clearInterval(statusTimer);
+        statusTimer = null;
+      }
       if (sub) {
         sub.unsubscribe(CHANNELS.buildLogs(deploymentId)).catch(() => {});
         sub.quit().catch(() => {});
@@ -193,8 +307,38 @@ async function main() {
     socket.on('error', cleanup);
   });
 
-  // ---- WebSocket: live runtime logs (follow docker logs of the active container) ----
+  // ---- WebSocket: live environment events (instant canvas/inspector updates) ----
+  app.get('/ws/events/:environmentId', { websocket: true }, async (socket, req) => {
+    if (!isAuthedReq(req)) {
+      socket.close(4401, 'Unauthorized');
+      return;
+    }
+    const { environmentId } = req.params as { environmentId: string };
+    const channel = CHANNELS.envEvents(environmentId);
+    const sub = newRedis();
+    try {
+      await sub.subscribe(channel);
+      sub.on('message', (_ch: string, message: string) => {
+        if (socket.readyState === 1) socket.send(message);
+      });
+    } catch {
+      /* ignore */
+    }
+    const cleanup = () => {
+      sub.unsubscribe(channel).catch(() => {});
+      sub.quit().catch(() => {});
+    };
+    socket.on('close', cleanup);
+    socket.on('error', cleanup);
+  });
+
+  // ---- WebSocket: live runtime logs (authenticated) ----
   app.get('/ws/logs/:serviceId', { websocket: true }, async (socket, req) => {
+    if (!isAuthedReq(req)) {
+      socket.send(JSON.stringify({ type: 'error', message: 'Not authenticated' }));
+      socket.close(4401, 'Unauthorized');
+      return;
+    }
     const { serviceId } = req.params as { serviceId: string };
     const envId = (req.query as any)?.environmentId as string | undefined;
     const tail = Math.min(1000, Math.max(10, Number((req.query as any)?.tail || 200)));
@@ -270,10 +414,6 @@ async function main() {
           socket.send(JSON.stringify({ type: 'info', message: 'Log stream ended.' }));
         }
       });
-      await query(
-        `UPDATE deployments SET status = CASE WHEN status = 'stopped' THEN status ELSE status END WHERE id = $1`,
-        [dep.id]
-      );
     } catch (err: any) {
       try {
         socket.send(JSON.stringify({ type: 'error', message: err.message }));
@@ -288,6 +428,92 @@ async function main() {
         /* ignore */
       }
     });
+  });
+
+  // ---- WebSocket: interactive container shell (authenticated) ----
+  app.get('/ws/exec/:serviceId', { websocket: true }, async (socket, req) => {
+    if (!isAuthedReq(req)) {
+      socket.send(JSON.stringify({ type: 'error', message: 'Not authenticated' }));
+      socket.close(4401, 'Unauthorized');
+      return;
+    }
+    const { serviceId } = req.params as { serviceId: string };
+    const envId = (req.query as any)?.environmentId as string | undefined;
+    let execStream: any = null;
+    try {
+      const dep =
+        (envId &&
+          (await queryOne(
+            `SELECT container_id FROM deployments WHERE service_id = $1 AND environment_id = $2 AND status = 'active'
+              ORDER BY created_at DESC LIMIT 1`,
+            [serviceId, envId]
+          ))) ||
+        (await queryOne(
+          `SELECT d.container_id FROM deployments d JOIN environments e ON e.id = d.environment_id
+            WHERE d.service_id = $1 AND d.status = 'active' AND e.is_default = true
+            ORDER BY d.created_at DESC LIMIT 1`,
+          [serviceId]
+        ));
+      if (!dep?.container_id) {
+        socket.send(JSON.stringify({ type: 'error', message: 'No running container for this service.' }));
+        socket.close();
+        return;
+      }
+      const container = docker.getContainer(dep.container_id);
+      const exec = await container.exec({
+        AttachStdin: true,
+        AttachStdout: true,
+        AttachStderr: true,
+        Tty: true,
+        Cmd: ['/bin/sh', '-c', 'if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi'],
+      });
+      execStream = await exec.start({ hijack: true, stdin: true, Tty: true });
+      socket.send(JSON.stringify({ type: 'ready' }));
+
+      execStream.on('data', (chunk: Buffer) => {
+        if (socket.readyState === 1) {
+          socket.send(JSON.stringify({ type: 'output', data: chunk.toString('utf8') }));
+        }
+      });
+      execStream.on('end', () => {
+        if (socket.readyState === 1) {
+          socket.send(JSON.stringify({ type: 'exit' }));
+          socket.close();
+        }
+      });
+      execStream.on('error', (err: any) => {
+        if (socket.readyState === 1) {
+          socket.send(JSON.stringify({ type: 'error', message: err?.message || 'Exec error' }));
+        }
+      });
+
+      socket.on('message', (raw: any) => {
+        try {
+          const msg = JSON.parse(raw.toString());
+          if (msg.type === 'input' && typeof msg.data === 'string' && execStream) {
+            execStream.write(msg.data);
+          } else if (msg.type === 'resize' && msg.cols && msg.rows) {
+            exec.resize({ w: Number(msg.cols), h: Number(msg.rows) }).catch(() => {});
+          }
+        } catch {
+          /* ignore malformed frame */
+        }
+      });
+    } catch (err: any) {
+      if (socket.readyState === 1) {
+        socket.send(JSON.stringify({ type: 'error', message: err?.message || String(err) }));
+      }
+    }
+    const cleanup = () => {
+      try {
+        execStream?.end?.();
+        execStream?.destroy?.();
+      } catch {
+        /* ignore */
+      }
+    };
+    socket.on('close', cleanup);
+    socket.on('error', cleanup);
   });
 
   // ---- static web UI (production build) ----

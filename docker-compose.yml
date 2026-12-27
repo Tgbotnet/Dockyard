@@ -1,15 +1,21 @@
-# RailClone self-hosted stack: API + worker + Traefik (+ optional local Postgres + Redis).
-# Data lives in the PostgreSQL given by DATABASE_URL (.env) and Redis given by REDIS_URL (.env).
-# Start with: ./install.sh   (or: docker compose up -d --build)
-# The local Postgres container only starts when DATABASE_URL is empty (profile "local-db").
-# The local Redis container only starts when REDIS_URL is empty (profile "local-redis").
+# Dockyard self-hosted stack: API + worker + Traefik + Watchtower auto-updater
+# (+ optional local Postgres + Redis).
+# Image: ghcr.io/tgbotnet/dockyard:latest (built by .github/workflows/docker-publish.yml)
+#
+# - `pull_policy: always` checks and pulls the latest image on every `docker compose up`.
+# - `watchtower` automatically checks GHCR on startup (e.g. after Docker/server restart)
+#   and periodically while running, pulling and restarting `api` and `worker` when updated.
+# - `restart: always` brings every container back up whenever Docker / the server restarts.
+#
+# Start with: ./install.sh   (or: docker compose up -d)
+# Local dev build override: docker compose up -d --build
 
 services:
   # Optional local control-plane DB. Enable with: docker compose --profile local-db up -d
   postgres:
     image: postgres:16-alpine
     profiles: ["local-db"]
-    restart: unless-stopped
+    restart: always
     environment:
       POSTGRES_USER: railclone
       POSTGRES_PASSWORD: railclone
@@ -29,7 +35,7 @@ services:
   redis:
     image: redis:7-alpine
     profiles: ["local-redis"]
-    restart: unless-stopped
+    restart: always
     # Run redis-server directly: some sandboxed Docker hosts (e.g. nested
     # Docker-in-Docker) cannot run the image's shell entrypoint script.
     entrypoint: ["redis-server"]
@@ -47,7 +53,7 @@ services:
   # Edge reverse proxy. Discovers services through Docker labels.
   traefik:
     image: traefik:v3
-    restart: unless-stopped
+    restart: always
     command:
       - --providers.docker=true
       - --providers.docker.exposedbydefault=false
@@ -72,9 +78,14 @@ services:
 
   api:
     build: .
-    image: railclone:latest
-    restart: unless-stopped
+    image: ${DOCKYARD_IMAGE:-ghcr.io/tgbotnet/dockyard:latest}
+    pull_policy: ${DOCKYARD_PULL_POLICY:-always}
+    restart: always
     command: ["node", "apps/api/dist/index.js"]
+    labels:
+      com.centurylinklabs.watchtower.enable: "true"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     environment: &rail_env
       # External PostgreSQL URL (required in production). Falls back to the local-db profile.
       DATABASE_URL: ${DATABASE_URL:-postgres://railclone:railclone@postgres:5432/railclone}
@@ -85,6 +96,12 @@ services:
       SESSION_SECRET: ${SESSION_SECRET:-railclone-dev-session-secret}
       CLOUDFLARE_TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
       CLOUDFLARE_TUNNEL_IMAGE: ${CLOUDFLARE_TUNNEL_IMAGE:-cloudflare/cloudflared:latest}
+      CLOUDFLARE_TUNNEL_METRICS_URL: ${CLOUDFLARE_TUNNEL_METRICS_URL:-http://host.docker.internal:20241/ready}
+      CLOUDFLARE_API_TOKEN: ${CLOUDFLARE_API_TOKEN:-}
+      CLOUDFLARE_ACCOUNT_ID: ${CLOUDFLARE_ACCOUNT_ID:-}
+      CLOUDFLARE_TUNNEL_ID: ${CLOUDFLARE_TUNNEL_ID:-}
+      CLOUDFLARE_ZONE_ID: ${CLOUDFLARE_ZONE_ID:-}
+      CLOUDFLARE_TUNNEL_ORIGIN: ${CLOUDFLARE_TUNNEL_ORIGIN:-http://localhost:${PUBLIC_PROXY_PORT:-8080}}
       PUBLIC_BASE_DOMAIN: ${PUBLIC_BASE_DOMAIN:-up.local}
       PUBLIC_PROXY_PORT: ${PUBLIC_PROXY_PORT:-8080}
       PUBLIC_HOST: ${PUBLIC_HOST:-localhost}
@@ -109,15 +126,36 @@ services:
 
   worker:
     build: .
-    image: railclone:latest
-    restart: unless-stopped
+    image: ${DOCKYARD_IMAGE:-ghcr.io/tgbotnet/dockyard:latest}
+    pull_policy: ${DOCKYARD_PULL_POLICY:-always}
+    restart: always
     command: ["node", "apps/api/dist/worker.js"]
+    labels:
+      com.centurylinklabs.watchtower.enable: "true"
     environment: *rail_env
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     depends_on:
       api:
         condition: service_started
+    networks:
+      - railcore
+
+  # Auto-updater: on Docker/server restart and every WATCHTOWER_POLL_INTERVAL seconds,
+  # checks ghcr.io for a newer Dockyard image and smoothly restarts labeled services
+  # (`api` and `worker`). User-deployed containers are untouched.
+  watchtower:
+    image: containrrr/watchtower:latest
+    restart: always
+    environment:
+      DOCKER_API_VERSION: "1.44"
+      WATCHTOWER_CLEANUP: "true"
+      WATCHTOWER_LABEL_ENABLE: "true"
+      WATCHTOWER_INCLUDE_RESTARTING: "true"
+      WATCHTOWER_POLL_INTERVAL: ${WATCHTOWER_POLL_INTERVAL:-300}
+      WATCHTOWER_ROLLING_RESTART: "true"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
     networks:
       - railcore
 

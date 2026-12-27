@@ -126,66 +126,76 @@ export async function healthRoutes(app: FastifyInstance) {
         ORDER BY p.name ASC, s.name ASC, e.created_at ASC`
     );
 
-    const databases = [];
-    for (const r of rows) {
-      let containerRunning = false;
-      let containerState: string | null = null;
-      let startedAt: string | null = null;
-      if (r.container_id) {
-        try {
-          const info = await docker.getContainer(r.container_id).inspect();
-          containerState = info.State?.Status || null;
-          containerRunning = Boolean(info.State?.Running);
-          startedAt = info.State?.StartedAt || null;
-        } catch {
-          containerState = 'missing';
+    const databases = await Promise.all(
+      rows.map(async (r) => {
+        let containerRunning = false;
+        let containerState: string | null = null;
+        let startedAt: string | null = null;
+        let inspectError: string | null = null;
+        if (r.container_id) {
+          try {
+            const info = await docker.getContainer(r.container_id).inspect();
+            containerState = info.State?.Status || null;
+            containerRunning = Boolean(info.State?.Running);
+            startedAt = info.State?.StartedAt || null;
+          } catch (err: any) {
+            containerState = 'missing';
+            inspectError = err?.message || 'Container not found';
+          }
         }
-      }
 
-      // TCP probe the published host port (when the container is running).
-      let reachable: boolean | null = null;
-      let latencyMs: number | null = null;
-      if (containerRunning && r.host_port) {
-        const ping = await tcpPing('127.0.0.1', Number(r.host_port));
-        reachable = ping.ok;
-        latencyMs = ping.latencyMs;
-      }
+        // TCP probe the published host port (when the container is running).
+        let reachable: boolean | null = null;
+        let latencyMs: number | null = null;
+        if (containerRunning && r.host_port) {
+          const ping = await tcpPing('127.0.0.1', Number(r.host_port));
+          reachable = ping.ok;
+          latencyMs = ping.latencyMs;
+        }
 
-      let state: 'healthy' | 'starting' | 'unhealthy' | 'stopped' | 'not_deployed';
-      const depStatus = r.deployment_status as string | undefined;
-      if (!depStatus) state = 'not_deployed';
-      else if (depStatus === 'queued' || depStatus === 'building' || depStatus === 'deploying') state = 'starting';
-      else if (depStatus === 'active' && containerRunning && reachable !== false) state = 'healthy';
-      else if (depStatus === 'active' && containerRunning) state = 'healthy';
-      else if (depStatus === 'active' || depStatus === 'failed' || depStatus === 'crashed') state = 'unhealthy';
-      else state = 'stopped';
+        let state: 'healthy' | 'starting' | 'unhealthy' | 'stopped' | 'not_deployed';
+        const depStatus = r.deployment_status as string | undefined;
+        if (!depStatus) state = 'not_deployed';
+        else if (depStatus === 'queued' || depStatus === 'building' || depStatus === 'deploying') state = 'starting';
+        else if (depStatus === 'active' && containerRunning && reachable !== false) state = 'healthy';
+        else if (depStatus === 'active' || depStatus === 'failed' || depStatus === 'crashed') state = 'unhealthy';
+        else state = 'stopped';
 
-      // Keep only the latest deployment state per service + environment.
-      databases.push({
-        id: `${r.id}:${r.environment_id}`,
-        serviceId: r.id,
-        projectId: r.project_id,
-        projectName: r.project_name,
-        environmentId: r.environment_id,
-        environmentName: r.environment_name,
-        name: r.name,
-        engine: engineFor(r.image, r.name),
-        image: r.image,
-        port: r.port,
-        hostPort: r.host_port,
-        internalHost: `${String(r.name).toLowerCase().replace(/[^a-z0-9-]/g, '-')}.railway.internal:${r.port || 5432}`,
-        state,
-        deploymentStatus: depStatus || 'idle',
-        deploymentId: r.deployment_id || null,
-        containerName: r.container_name || null,
-        containerState,
-        containerRunning,
-        reachable,
-        latencyMs,
-        startedAt,
-        lastDeployedAt: r.deployment_finished_at || r.deployment_created_at || null,
-      });
-    }
+        const eng = engineFor(r.image, r.name);
+        const defaultPort =
+          eng === 'Redis' ? 6379 : eng === 'MySQL' ? 3306 : eng === 'MongoDB' ? 27017 : 5432;
+
+        return {
+          id: `${r.id}:${r.environment_id}`,
+          serviceId: r.id,
+          projectId: r.project_id,
+          projectName: r.project_name,
+          environmentId: r.environment_id,
+          environmentName: r.environment_name,
+          name: r.name,
+          engine: eng,
+          image: r.image,
+          port: r.port || defaultPort,
+          hostPort: r.host_port,
+          internalHost: `${String(r.name).toLowerCase().replace(/[^a-z0-9-]/g, '-')}.railway.internal:${r.port || defaultPort}`,
+          state,
+          deploymentStatus: depStatus || 'idle',
+          deploymentId: r.deployment_id || null,
+          containerName: r.container_name || null,
+          containerState,
+          containerRunning,
+          reachable,
+          latencyMs,
+          error:
+            inspectError ||
+            (reachable === false && containerRunning
+              ? `TCP probe to localhost:${r.host_port} failed`
+              : null),
+          startedAt,
+          lastDeployedAt: r.deployment_finished_at || r.deployment_created_at || null,
+        };
+      })
+    );
 
     const healthyDbs = databases.filter((d) => d.state === 'healthy').length;
     const ok = pg.status === 'ok' && rd.status === 'ok' && dockerStatus === 'ok';

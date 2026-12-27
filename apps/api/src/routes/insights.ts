@@ -1,62 +1,112 @@
 import type { FastifyInstance } from 'fastify';
 import { query } from '../db.js';
-import { docker } from '../lib/docker.js';
+import { docker, getSystemDiskUsage } from '../lib/docker.js';
+import { computeContainerStats } from '../lib/metrics.js';
+import { recordAudit } from '../lib/audit.js';
 import { TEMPLATES } from './templates.js';
 
-/**
- * Cross-project surfaces that Railway exposes and this app did not:
- *   /api/activity     - one merged feed of deployments and logins
- *   /api/usage        - workspace-wide counts and resource totals
- *   /api/observability- environment-level service health rollup
- *   /api/templates/catalog - templates with deployment metadata
- */
 export async function insightRoutes(app: FastifyInstance) {
+  // Merged cross-project feed: deployments + audit events + login events.
   app.get('/api/activity', async (req) => {
-    const limit = Math.min(200, Math.max(1, Number((req.query as any)?.limit || 50)));
-    const rows = await query<{
-      id: string;
-      kind: string;
-      at: string;
-      project_id: string | null;
-      project_name: string | null;
-      service_id: string | null;
-      service_name: string | null;
-      environment_name: string | null;
-      status: string | null;
-      detail: string | null;
-    }>(
-      `SELECT d.id::text AS id,
-              'deployment'::text AS kind,
-              COALESCE(d.finished_at, d.started_at, d.created_at) AS at,
-              p.id::text AS project_id,
-              p.name AS project_name,
-              s.id::text AS service_id,
-              s.name AS service_name,
-              e.name AS environment_name,
-              d.status AS status,
-              COALESCE(d.commit_message, d.error, d.image_tag) AS detail
-         FROM deployments d
-         JOIN services s ON s.id = d.service_id
-         JOIN projects p ON p.id = s.project_id
-         JOIN environments e ON e.id = d.environment_id
-        ORDER BY at DESC
+    const q = (req.query || {}) as { limit?: string; type?: string; projectId?: string };
+    const limit = Math.min(200, Math.max(1, Number(q.limit || 80)));
+    const type = q.type || 'all';
+
+    const items: any[] = [];
+
+    if (type === 'all' || type === 'deployment') {
+      const deps = await query(
+        `SELECT d.id::text AS id,
+                'deployment'::text AS kind,
+                COALESCE(d.finished_at, d.started_at, d.created_at) AS at,
+                d.created_at,
+                d.started_at,
+                d.finished_at,
+                p.id::text AS project_id,
+                p.name AS project_name,
+                s.id::text AS service_id,
+                s.name AS service_name,
+                e.id::text AS environment_id,
+                e.name AS environment_name,
+                d.status AS status,
+                COALESCE(d.commit_message, d.error, d.image_tag) AS detail
+           FROM deployments d
+           JOIN services s ON s.id = d.service_id
+           JOIN projects p ON p.id = s.project_id
+           JOIN environments e ON e.id = d.environment_id
+          ${q.projectId ? 'WHERE p.id = $2' : ''}
+          ORDER BY at DESC
+          LIMIT $1`,
+        q.projectId ? [limit, q.projectId] : [limit]
+      ).catch(() => []);
+      items.push(...deps);
+    }
+
+    if (type === 'all' || type === 'audit') {
+      const audits = await query(
+        `SELECT a.id::text AS id,
+                'audit'::text AS kind,
+                a.created_at AS at,
+                a.project_id::text AS project_id,
+                p.name AS project_name,
+                CASE WHEN a.target_type = 'service' THEN a.target_id ELSE NULL END AS service_id,
+                a.target_name AS service_name,
+                a.environment_id::text AS environment_id,
+                e.name AS environment_name,
+                a.action AS status,
+                a.detail::text AS detail
+           FROM audit_events a
+           LEFT JOIN projects p ON p.id = a.project_id
+           LEFT JOIN environments e ON e.id = a.environment_id
+          ${q.projectId ? "WHERE a.project_id = $2 AND a.action <> 'auth.login'" : "WHERE a.action <> 'auth.login'"}
+          ORDER BY a.created_at DESC
+          LIMIT $1`,
+        q.projectId ? [limit, q.projectId] : [limit]
+      ).catch(() => []);
+      items.push(...audits);
+    }
+
+    if (type === 'all' || type === 'login') {
+      if (!q.projectId) {
+        const logins = await query(
+          `SELECT id::text AS id,
+                  'login'::text AS kind,
+                  created_at AS at,
+                  NULL::text AS project_id,
+                  NULL::text AS project_name,
+                  NULL::text AS service_id,
+                  username AS service_name,
+                  NULL::text AS environment_id,
+                  NULL::text AS environment_name,
+                  CASE WHEN success THEN 'login_ok' ELSE 'login_failed' END AS status,
+                  COALESCE(ip, 'unknown IP') AS detail
+             FROM login_events
+            ORDER BY created_at DESC
+            LIMIT $1`,
+          [Math.min(limit, 50)]
+        ).catch(() => []);
+        items.push(...logins);
+      }
+    }
+
+    items.sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime());
+    return items.slice(0, limit);
+  });
+
+  app.get('/api/audit', async (req) => {
+    const limit = Math.min(200, Math.max(1, Number((req.query as any)?.limit || 100)));
+    return query(
+      `SELECT a.*, p.name AS project_name
+         FROM audit_events a
+         LEFT JOIN projects p ON p.id = a.project_id
+        ORDER BY a.created_at DESC
         LIMIT $1`,
       [limit]
     ).catch(() => []);
-    return rows;
   });
 
   app.get('/api/usage', async () => {
-    const counts = await query<{
-      projects: string;
-      environments: string;
-      services: string;
-      deployments: string;
-      active_deployments: string;
-      volumes: string;
-      domains: string;
-      variables: string;
-    }>(
+    const counts = await query(
       `SELECT (SELECT count(*)::text FROM projects) AS projects,
               (SELECT count(*)::text FROM environments) AS environments,
               (SELECT count(*)::text FROM services) AS services,
@@ -122,6 +172,8 @@ export async function insightRoutes(app: FastifyInstance) {
       environment_name: string;
       status: string;
       container_id: string | null;
+      memory_limit_cfg: number | null;
+      cpu_limit_cfg: string | null;
     }>(
       `SELECT s.id::text AS id,
               s.name,
@@ -129,9 +181,11 @@ export async function insightRoutes(app: FastifyInstance) {
               p.name AS project_name,
               e.id::text AS environment_id,
               e.name AS environment_name,
+              s.memory_limit AS memory_limit_cfg,
+              s.cpu_limit AS cpu_limit_cfg,
               COALESCE((
                 SELECT d.status FROM deployments d
-                 WHERE d.service_id = s.id AND d.environment_id = e.id AND d.status = 'active'
+                 WHERE d.service_id = s.id AND d.environment_id = e.id
                  ORDER BY d.created_at DESC LIMIT 1
               ), 'idle') AS status,
               (SELECT d.container_id FROM deployments d
@@ -143,37 +197,52 @@ export async function insightRoutes(app: FastifyInstance) {
         ORDER BY p.name, s.name`
     ).catch(() => [] as any[]);
 
-    const rows = [] as any[];
-    for (const s of services) {
-      let cpu = 0;
-      let mem = 0;
-      let restarts = 0;
-      if (s.container_id) {
-        try {
-          const c = docker.getContainer(s.container_id);
-          const stats: any = await c.stats({ stream: false } as any);
-          const info = await c.inspect();
-          cpu = cpuPercent(stats);
-          mem = Number(stats.memory_stats?.usage || 0);
-          restarts = Number(info.RestartCount || 0);
-        } catch {
-          /* container gone */
+    const rows = await Promise.all(
+      services.map(async (s) => {
+        let cpu = 0;
+        let mem = 0;
+        let memLimit = s.memory_limit_cfg ? s.memory_limit_cfg * 1024 * 1024 : 0;
+        let netRx = 0;
+        let netTx = 0;
+        let restarts = 0;
+        if (s.container_id) {
+          try {
+            const c = docker.getContainer(s.container_id);
+            const [stats, info] = await Promise.all([
+              c.stats({ stream: false } as any),
+              c.inspect(),
+            ]);
+            const st = computeContainerStats(stats);
+            cpu = st.cpuPercent;
+            mem = st.memoryBytes;
+            if (!memLimit && st.memoryLimit) memLimit = st.memoryLimit;
+            netRx = st.netRx;
+            netTx = st.netTx;
+            restarts = Number(info.RestartCount || 0);
+          } catch {
+            /* container gone */
+          }
         }
-      }
-      rows.push({
-        id: s.id,
-        name: s.name,
-        projectId: s.project_id,
-        projectName: s.project_name,
-        environmentId: s.environment_id,
-        environmentName: s.environment_name,
-        status: s.status,
-        cpu,
-        memUsed: mem,
-        restarts,
-        running: Boolean(s.container_id),
-      });
-    }
+        return {
+          id: s.id,
+          name: s.name,
+          projectId: s.project_id,
+          projectName: s.project_name,
+          environmentId: s.environment_id,
+          environmentName: s.environment_name,
+          status: s.status,
+          cpu,
+          memUsed: mem,
+          memLimit,
+          cpuLimit: s.cpu_limit_cfg ? Number(s.cpu_limit_cfg) : null,
+          netRx,
+          netTx,
+          restarts,
+          running: Boolean(s.container_id),
+        };
+      })
+    );
+
     const byStatus: Record<string, number> = {};
     for (const r of rows) byStatus[r.status] = (byStatus[r.status] || 0) + 1;
     return {
@@ -202,15 +271,107 @@ export async function insightRoutes(app: FastifyInstance) {
       inUse: used.get(t.image) || 0,
     }));
   });
-}
 
-function cpuPercent(stats: any): number {
-  const cpuDelta =
-    (stats.cpu_stats?.cpu_usage?.total_usage || 0) -
-    (stats.precpu_stats?.cpu_usage?.total_usage || 0);
-  const sysDelta =
-    (stats.cpu_stats?.system_cpu_usage || 0) - (stats.precpu_stats?.system_cpu_usage || 0);
-  const online = stats.cpu_stats?.online_cpus || 1;
-  if (sysDelta > 0 && cpuDelta > 0) return (cpuDelta / sysDelta) * online * 100;
-  return 0;
+  // Global search across projects, services, domains, and templates.
+  app.get('/api/search', async (req) => {
+    const q = String((req.query as any)?.q || '').trim().toLowerCase();
+    if (!q) return { projects: [], services: [], domains: [], templates: [] };
+    const like = `%${q}%`;
+    const [projects, services, domains] = await Promise.all([
+      query('SELECT id, name FROM projects WHERE lower(name) LIKE $1 ORDER BY name ASC LIMIT 8', [like]),
+      query(
+        `SELECT s.id, s.name, s.project_id, p.name AS project_name, s.source_type, s.image
+           FROM services s
+           JOIN projects p ON p.id = s.project_id
+          WHERE lower(s.name) LIKE $1 OR lower(COALESCE(s.image,'')) LIKE $1 OR lower(COALESCE(s.repo_url,'')) LIKE $1
+          ORDER BY s.name ASC LIMIT 12`,
+        [like]
+      ),
+      query(
+        `SELECT d.id, d.host, d.service_id, d.environment_id, s.project_id, s.name AS service_name
+           FROM domains d
+           JOIN services s ON s.id = d.service_id
+          WHERE lower(d.host) LIKE $1
+          ORDER BY d.host ASC LIMIT 10`,
+        [like]
+      ),
+    ]);
+    const templates = Object.values(TEMPLATES)
+      .filter(
+        (t) =>
+          t.label.toLowerCase().includes(q) ||
+          t.description.toLowerCase().includes(q) ||
+          t.category.toLowerCase().includes(q)
+      )
+      .slice(0, 8);
+    return { projects, services, domains, templates };
+  });
+
+  // System storage & Docker disk usage.
+  app.get('/api/system/info', async () => {
+    const [disk, dbSize] = await Promise.all([
+      getSystemDiskUsage(),
+      query(
+        `SELECT pg_database_size(current_database())::bigint AS db_bytes,
+                (SELECT count(*)::int FROM build_logs) AS build_log_rows,
+                (SELECT count(*)::int FROM metrics_samples) AS metrics_rows`
+      ).catch(() => [{ db_bytes: 0, build_log_rows: 0, metrics_rows: 0 }]),
+    ]);
+    const row = dbSize[0] || ({} as any);
+    return {
+      docker: disk,
+      database: {
+        bytes: Number(row.db_bytes || 0),
+        buildLogRows: Number(row.build_log_rows || 0),
+        metricsRows: Number(row.metrics_rows || 0),
+      },
+      checkedAt: new Date().toISOString(),
+    };
+  });
+
+  // Safe prune of dangling Docker images, old build logs (>14d), and old metrics (>24h).
+  app.post('/api/system/prune', async () => {
+    let imagesReclaimedBytes = 0;
+    let imagesDeleted = 0;
+    try {
+      const res = await docker.pruneImages({ filters: { dangling: { true: true } } });
+      imagesReclaimedBytes = Number(res?.SpaceReclaimed || 0);
+      imagesDeleted = (res?.ImagesDeleted || []).length;
+    } catch {
+      /* ignore */
+    }
+    let networksDeleted = 0;
+    try {
+      const res = await docker.pruneNetworks();
+      networksDeleted = (res?.NetworksDeleted || []).length;
+    } catch {
+      /* ignore */
+    }
+    const logRes = await query(
+      `DELETE FROM build_logs WHERE created_at < now() - interval '14 days' RETURNING id`
+    ).catch(() => []);
+    const metRes = await query(
+      `DELETE FROM metrics_samples WHERE created_at < now() - interval '24 hours' RETURNING id`
+    ).catch(() => []);
+    await recordAudit({
+      action: 'system.prune',
+      targetType: 'system',
+      targetName: 'docker+db',
+      detail: {
+        imagesDeleted,
+        imagesReclaimedBytes,
+        networksDeleted,
+        buildLogsDeleted: logRes.length,
+        metricsDeleted: metRes.length,
+      },
+    });
+    return {
+      ok: true,
+      imagesDeleted,
+      imagesReclaimedBytes,
+      networksDeleted,
+      buildLogsDeleted: logRes.length,
+      metricsDeleted: metRes.length,
+    };
+  });
 }
