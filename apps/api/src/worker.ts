@@ -2,10 +2,11 @@ import { Worker } from 'bullmq';
 import { config } from './config.js';
 import { initDb, query, queryOne } from './db.js';
 import { newRedis, redis } from './lib/redis.js';
-import { performDeploy } from './lib/deploy.js';
+import { performDeploy, createDeployment } from './lib/deploy.js';
 import { startMetricsCollector } from './lib/metrics.js';
+import { startDeploymentReconciler, getDockerDaemonId } from './lib/reconcile.js';
 
-console.log('[worker] starting, redis:', config.redisUrl);
+console.log('[worker] starting, redis:', config.redisUrl, 'queue:', config.deployQueueName);
 
 // Keep the worker alive on stray errors so one bad job cannot stop the queue.
 process.on('uncaughtException', (err) => {
@@ -35,12 +36,58 @@ async function withServiceLock<T>(key: string, fn: () => Promise<T>): Promise<T>
   }
 }
 
+async function bootstrapMissingServices(): Promise<void> {
+  if (!config.autoBootstrapDeploy) return;
+  try {
+    const localDaemonId = await getDockerDaemonId();
+    const rows = await query<{
+      service_id: string;
+      service_name: string;
+      environment_id: string;
+      source_type: string;
+      image: string | null;
+      repo_url: string | null;
+      dep_status: string | null;
+      dep_docker_id: string | null;
+      dep_container_id: string | null;
+    }>(
+      `SELECT s.id AS service_id, s.name AS service_name, e.id AS environment_id,
+              s.source_type, s.image, s.repo_url,
+              d.status AS dep_status, d.docker_id AS dep_docker_id, d.container_id AS dep_container_id
+         FROM services s
+         JOIN environments e ON e.project_id = s.project_id AND e.is_default = true
+         LEFT JOIN LATERAL (
+           SELECT status, docker_id, container_id FROM deployments dd
+            WHERE dd.service_id = s.id AND dd.environment_id = e.id
+            ORDER BY dd.created_at DESC LIMIT 1
+         ) d ON true`
+    );
+    let queued = 0;
+    for (const r of rows) {
+      if (r.source_type === 'image' && !r.image) continue;
+      if (r.source_type === 'repo' && !r.repo_url) continue;
+      if (r.dep_status && ['queued', 'building', 'deploying'].includes(r.dep_status)) continue;
+      if (r.dep_status === 'active' && r.dep_docker_id && localDaemonId && r.dep_docker_id === localDaemonId) {
+        continue;
+      }
+      await createDeployment({ serviceId: r.service_id, environmentId: r.environment_id });
+      queued++;
+      console.log(`[worker] auto-bootstrap queued ${r.service_name}`);
+    }
+    if (queued > 0) console.log(`[worker] auto-bootstrap queued ${queued} service(s)`);
+  } catch (err: any) {
+    console.warn(`[worker] auto-bootstrap failed: ${err?.message || err}`);
+  }
+}
+
 async function main() {
   await initDb();
+  startDeploymentReconciler(20_000);
   startMetricsCollector(30_000);
+  void bootstrapMissingServices();
 
   const worker = new Worker(
-    'deploy',
+    config.deployQueueName,
     async (job) => {
       const { deploymentId, skipBuild, rollbackFromId } = job.data as {
         deploymentId: string;

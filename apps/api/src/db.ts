@@ -185,6 +185,7 @@ ALTER TABLE services ADD COLUMN IF NOT EXISTS git_token_enc text;
 ALTER TABLE services ADD COLUMN IF NOT EXISTS registry_server text;
 ALTER TABLE services ADD COLUMN IF NOT EXISTS registry_username text;
 ALTER TABLE services ADD COLUMN IF NOT EXISTS registry_password_enc text;
+ALTER TABLE deployments ADD COLUMN IF NOT EXISTS docker_id text;
 `;
 
 /**

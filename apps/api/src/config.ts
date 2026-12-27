@@ -60,4 +60,19 @@ export const config = {
   acmeEnabled: process.env.ACME_ENABLED === 'true',
   githubToken: process.env.GITHUB_TOKEN || '',
   publicHost: process.env.PUBLIC_HOST || 'localhost',
+  // Optional server identity for isolating BullMQ deploy queues when multiple Dockyard
+  // servers share the same Redis/Postgres (e.g. SERVER_ID=vps-new).
+  serverId: (process.env.SERVER_ID || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, ''),
+  deployQueueName:
+    (process.env.DEPLOY_QUEUE_NAME || '').trim() ||
+    ((process.env.SERVER_ID || '').trim()
+      ? `deploy-${(process.env.SERVER_ID || '').trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-')}`
+      : 'deploy'),
+  // When moving to a brand-new server with an existing DATABASE_URL, set true to
+  // automatically queue deploys for every service not yet running on this server.
+  autoBootstrapDeploy: process.env.AUTO_BOOTSTRAP_DEPLOY === 'true',
 };

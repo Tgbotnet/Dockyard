@@ -113,6 +113,9 @@ services:
       ACME_ENABLED: ${ACME_ENABLED:-false}
       ACME_EMAIL: ${ACME_EMAIL:-}
       GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      SERVER_ID: ${SERVER_ID:-}
+      DEPLOY_QUEUE_NAME: ${DEPLOY_QUEUE_NAME:-}
+      AUTO_BOOTSTRAP_DEPLOY: ${AUTO_BOOTSTRAP_DEPLOY:-false}
       LOG_LEVEL: ${LOG_LEVEL:-info}
     ports:
       - "${API_PORT:-4000}:4000"

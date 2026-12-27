@@ -3,6 +3,10 @@ import type { FastifyInstance } from 'fastify';
 import { query, queryOne } from '../db.js';
 import { docker } from '../lib/docker.js';
 import { redis } from '../lib/redis.js';
+import { config } from '../config.js';
+import { recordAudit } from '../lib/audit.js';
+import { createDeployment } from '../lib/deploy.js';
+import { getDockerDaemonId } from '../lib/reconcile.js';
 import { getTunnelStatus } from '../lib/tunnel.js';
 
 function tcpPing(host: string, port: number, timeoutMs = 800): Promise<{ ok: boolean; latencyMs: number | null }> {
@@ -218,5 +222,164 @@ export async function healthRoutes(app: FastifyInstance) {
         stopped: databases.filter((d) => d.state === 'stopped' || d.state === 'not_deployed').length,
       },
     };
+  });
+
+  // ---- Server portability & one-click migration ----
+  app.get('/api/server/migration-status', async () => {
+    const localDaemonId = await getDockerDaemonId();
+    const rows = await query<{
+      service_id: string;
+      service_name: string;
+      project_id: string;
+      project_name: string;
+      environment_id: string;
+      environment_name: string;
+      source_type: string;
+      image: string | null;
+      repo_url: string | null;
+      dep_id: string | null;
+      dep_status: string | null;
+      dep_container_id: string | null;
+      dep_docker_id: string | null;
+    }>(
+      `SELECT s.id AS service_id, s.name AS service_name,
+              p.id AS project_id, p.name AS project_name,
+              e.id AS environment_id, e.name AS environment_name,
+              s.source_type, s.image, s.repo_url,
+              d.id AS dep_id, d.status AS dep_status,
+              d.container_id AS dep_container_id, d.docker_id AS dep_docker_id
+         FROM services s
+         JOIN projects p ON p.id = s.project_id
+         JOIN environments e ON e.project_id = p.id AND e.is_default = true
+         LEFT JOIN LATERAL (
+           SELECT id, status, container_id, docker_id FROM deployments dd
+            WHERE dd.service_id = s.id AND dd.environment_id = e.id
+            ORDER BY dd.created_at DESC LIMIT 1
+         ) d ON true
+        ORDER BY p.name ASC, s.name ASC`
+    );
+
+    const services = await Promise.all(
+      rows.map(async (r) => {
+        const deployable = Boolean(
+          (r.source_type === 'image' && r.image) || (r.source_type === 'repo' && r.repo_url)
+        );
+        let runningHere = false;
+        if (r.dep_container_id && r.dep_status === 'active') {
+          try {
+            const info = await docker.getContainer(r.dep_container_id).inspect();
+            runningHere = Boolean(info?.State?.Running);
+          } catch {
+            runningHere = false;
+          }
+        }
+        const onOtherServer = Boolean(
+          !runningHere &&
+            r.dep_status === 'active' &&
+            r.dep_docker_id &&
+            localDaemonId &&
+            r.dep_docker_id !== localDaemonId
+        );
+        const deploying = Boolean(
+          r.dep_status && ['queued', 'building', 'deploying'].includes(r.dep_status)
+        );
+        return {
+          serviceId: r.service_id,
+          serviceName: r.service_name,
+          projectId: r.project_id,
+          projectName: r.project_name,
+          environmentId: r.environment_id,
+          environmentName: r.environment_name,
+          sourceType: r.source_type,
+          status: r.dep_status || 'idle',
+          deployable,
+          runningHere,
+          onOtherServer,
+          deploying,
+          needsRestore: deployable && !runningHere && !deploying,
+        };
+      })
+    );
+
+    return {
+      localDaemonId,
+      serverId: config.serverId || null,
+      queueName: config.deployQueueName,
+      autoBootstrapDeploy: config.autoBootstrapDeploy,
+      totalServices: services.length,
+      runningHere: services.filter((s) => s.runningHere).length,
+      onOtherServer: services.filter((s) => s.onOtherServer).length,
+      missingHere: services.filter((s) => s.needsRestore).length,
+      services,
+    };
+  });
+
+  app.post('/api/server/redeploy-all', async (req) => {
+    const body = (req.body || {}) as { includeRunning?: boolean; projectId?: string };
+    const includeRunning = Boolean(body.includeRunning);
+    const rows = await query<{
+      service_id: string;
+      service_name: string;
+      project_id: string;
+      environment_id: string;
+      source_type: string;
+      image: string | null;
+      repo_url: string | null;
+      dep_status: string | null;
+      dep_container_id: string | null;
+    }>(
+      `SELECT s.id AS service_id, s.name AS service_name, s.project_id,
+              e.id AS environment_id, s.source_type, s.image, s.repo_url,
+              d.status AS dep_status, d.container_id AS dep_container_id
+         FROM services s
+         JOIN environments e ON e.project_id = s.project_id AND e.is_default = true
+         LEFT JOIN LATERAL (
+           SELECT status, container_id FROM deployments dd
+            WHERE dd.service_id = s.id AND dd.environment_id = e.id
+            ORDER BY dd.created_at DESC LIMIT 1
+         ) d ON true
+        ${body.projectId ? 'WHERE s.project_id = $1' : ''}
+        ORDER BY s.created_at ASC`,
+      body.projectId ? [body.projectId] : []
+    );
+
+    const queued: Array<{ serviceId: string; serviceName: string; deploymentId: string }> = [];
+    const skipped: Array<{ serviceId: string; serviceName: string; reason: string }> = [];
+
+    for (const r of rows) {
+      if ((r.source_type === 'image' && !r.image) || (r.source_type === 'repo' && !r.repo_url)) {
+        skipped.push({ serviceId: r.service_id, serviceName: r.service_name, reason: 'missing source' });
+        continue;
+      }
+      if (r.dep_status && ['queued', 'building', 'deploying'].includes(r.dep_status)) {
+        skipped.push({ serviceId: r.service_id, serviceName: r.service_name, reason: 'already deploying' });
+        continue;
+      }
+      if (!includeRunning && r.dep_container_id && r.dep_status === 'active') {
+        const runningHere = await docker
+          .getContainer(r.dep_container_id)
+          .inspect()
+          .then((i) => Boolean(i?.State?.Running))
+          .catch(() => false);
+        if (runningHere) {
+          skipped.push({ serviceId: r.service_id, serviceName: r.service_name, reason: 'already running here' });
+          continue;
+        }
+      }
+      const dep = await createDeployment({
+        serviceId: r.service_id,
+        environmentId: r.environment_id,
+      });
+      queued.push({ serviceId: r.service_id, serviceName: r.service_name, deploymentId: dep.id });
+    }
+
+    await recordAudit({
+      action: 'server.restore_all',
+      targetType: 'server',
+      targetName: config.serverId || 'local',
+      detail: { queuedCount: queued.length, skippedCount: skipped.length, includeRunning },
+    });
+
+    return { ok: true, queued, skipped };
   });
 }

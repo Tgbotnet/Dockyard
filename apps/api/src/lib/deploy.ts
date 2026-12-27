@@ -7,6 +7,7 @@ import { config } from '../config.js';
 import { query, queryOne, pool } from '../db.js';
 import { decrypt } from './crypto.js';
 import { getEffectiveCloudflareIds, syncCloudflareDomain } from './cloudflare.js';
+import { getDockerDaemonId } from './reconcile.js';
 import {
   docker,
   startContainer,
@@ -35,7 +36,7 @@ let queue: Queue | null = null;
 
 export function getDeployQueue(): Queue {
   if (!queue) {
-    queue = new Queue('deploy', {
+    queue = new Queue(config.deployQueueName, {
       connection: newRedis(),
       defaultJobOptions: {
         removeOnComplete: 200,
@@ -919,11 +920,12 @@ export async function performDeploy(
           WHERE service_id = $1 AND environment_id = $2 AND status = 'active' AND id <> $3`,
         [service.id, environment.id, deploymentId]
       );
+      const daemonId = await getDockerDaemonId();
       await client.query(
         `UPDATE deployments SET status = 'active', container_id = $2, container_name = $3,
-                finished_at = now(), error = NULL
+                docker_id = $4, finished_at = now(), error = NULL
           WHERE id = $1`,
-        [deploymentId, started.containerId, started.containerName]
+        [deploymentId, started.containerId, started.containerName, daemonId]
       );
       await client.query('COMMIT');
     } catch (err) {

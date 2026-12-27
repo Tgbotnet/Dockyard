@@ -92,7 +92,7 @@ async function cfRequest<T = any>(path: string, init: RequestInit = {}): Promise
       signal: ctrl.signal,
       headers: {
         Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
+        ...(init.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
         ...(init.headers || {}),
       },
     });

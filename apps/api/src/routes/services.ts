@@ -3,6 +3,7 @@ import { query, queryOne } from '../db.js';
 import { internalHostname, normalizeName, SERVICE_NAME_RE } from '@railclone/shared';
 import { config } from '../config.js';
 import { docker, removeVolume, removeServiceContainers } from '../lib/docker.js';
+import { reconcileSingleDeployment } from '../lib/reconcile.js';
 import { createDeployment, stopService, restartService, rollbackTo } from '../lib/deploy.js';
 import { ServiceRow, EnvRow, getRawVariables, setVariable } from '../lib/vars.js';
 import {
@@ -201,6 +202,26 @@ export async function serviceRoutes(app: FastifyInstance) {
         ORDER BY created_at DESC LIMIT 30`,
       [id, env.id]
     );
+    // Verify the active deployment is actually running in Docker so UI never shows stale "Active".
+    const activeRow = deployments.find((d: any) => d.status === 'active');
+    if (activeRow) {
+      const state = await reconcileSingleDeployment(
+        {
+          id: activeRow.id,
+          service_id: activeRow.service_id,
+          environment_id: activeRow.environment_id,
+          container_id: activeRow.container_id,
+          container_name: activeRow.container_name,
+          service_name: service.name,
+          restart_policy: (service as any).restart_policy || 'unless-stopped',
+          docker_id: activeRow.docker_id || null,
+        },
+        false
+      ).catch(() => 'running' as const);
+      if (state === 'crashed' || state === 'stopped') {
+        activeRow.status = state;
+      }
+    }
     const active =
       deployments.find((d: any) => d.status === 'active') ||
       deployments.find((d: any) => d.image_tag) ||
@@ -605,14 +626,51 @@ export async function serviceRoutes(app: FastifyInstance) {
     const env = await resolveEnvId(id, environmentId);
     if (!env || !service) return reply.code(404).send({ error: 'Service or environment not found' });
     const active = await queryOne(
-      `SELECT container_id FROM deployments
+      `SELECT * FROM deployments
         WHERE service_id = $1 AND environment_id = $2 AND status = 'active'
         ORDER BY created_at DESC LIMIT 1`,
       [id, env.id]
     );
     if (!active?.container_id) return reply.code(404).send({ error: 'No running container' });
     const c = docker.getContainer(active.container_id);
-    const info = await c.inspect();
+    let info: any;
+    try {
+      info = await c.inspect();
+    } catch (err: any) {
+      if (err?.statusCode === 404) {
+        await reconcileSingleDeployment(
+          {
+            id: active.id,
+            service_id: active.service_id,
+            environment_id: active.environment_id,
+            container_id: active.container_id,
+            container_name: active.container_name,
+            service_name: service.name,
+            restart_policy: (service as any).restart_policy || 'unless-stopped',
+            docker_id: active.docker_id || null,
+          },
+          false
+        );
+        return reply.code(409).send({ error: 'Container is not running (removed or lost after restart)' });
+      }
+      throw err;
+    }
+    if (!info?.State?.Running) {
+      await reconcileSingleDeployment(
+        {
+          id: active.id,
+          service_id: active.service_id,
+          environment_id: active.environment_id,
+          container_id: active.container_id,
+          container_name: active.container_name,
+          service_name: service.name,
+          restart_policy: (service as any).restart_policy || 'unless-stopped',
+          docker_id: active.docker_id || null,
+        },
+        false
+      );
+      return reply.code(409).send({ error: `Container is not running (state: ${info?.State?.Status || 'exited'})` });
+    }
     const buf = (await c.logs({ stdout: true, stderr: true, tail, timestamps: true } as any)) as unknown as Buffer;
     let text = '';
     if (info.Config?.Tty || !Buffer.isBuffer(buf)) {

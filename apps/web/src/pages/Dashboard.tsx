@@ -45,15 +45,50 @@ export default function Dashboard() {
   const [view, setView] = useState<'grid' | 'list'>('grid');
   const [deleteTarget, setDeleteTarget] = useState<Project | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [migration, setMigration] = useState<{
+    totalServices: number;
+    runningHere: number;
+    onOtherServer: number;
+    missingHere: number;
+    serverId: string | null;
+  } | null>(null);
+  const [restoring, setRestoring] = useState(false);
+
+  const loadMigration = () => {
+    api<any>('/server/migration-status').then(setMigration).catch(() => {});
+  };
 
   useEffect(() => {
     void refreshProjects();
+    loadMigration();
     api<TemplateInfo[]>('/templates').then(setTemplates).catch(() => {});
   }, [refreshProjects]);
 
   useVisibilityPolling(() => {
     void refreshProjects();
+    loadMigration();
   }, 6000, true);
+
+  async function restoreAllOnServer() {
+    setRestoring(true);
+    try {
+      const res = await api<{ queued: Array<{ serviceName: string }> }>('/server/redeploy-all', {
+        method: 'POST',
+        body: {},
+      });
+      if (res.queued.length > 0) {
+        toast.ok(`Queued ${res.queued.length} service(s) to deploy on this server`);
+      } else {
+        toast.info('All deployable services are already running here');
+      }
+      await refreshProjects();
+      loadMigration();
+    } catch (err: any) {
+      toast.err(err?.message || 'Failed to restore services');
+    } finally {
+      setRestoring(false);
+    }
+  }
 
   const totals = useMemo(() => {
     const services = projects.reduce((a, p) => a + (p.service_count || 0), 0);
@@ -217,6 +252,30 @@ export default function Dashboard() {
                 <FolderPlus className="h-4 w-4" /> New Project
               </button>
             </div>
+
+            {/* Server Migration / One-Click Restore Banner */}
+            {migration && migration.missingHere > 0 && (
+              <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-[14px] border border-white/15 bg-ink-850/90 px-4 py-3 backdrop-blur-xl">
+                <div className="min-w-0">
+                  <div className="text-[13px] font-semibold text-ink-100">
+                    {migration.onOtherServer > 0
+                      ? `${migration.onOtherServer} service${migration.onOtherServer === 1 ? '' : 's'} running on another server`
+                      : `${migration.missingHere} service${migration.missingHere === 1 ? '' : 's'} not running on this server`}
+                  </div>
+                  <p className="mt-0.5 text-[11.5px] text-ink-400">
+                    Moved servers? All projects, domains, variables, and encrypted credentials are saved in Postgres.
+                    Deploy everything here in one click.
+                  </p>
+                </div>
+                <button
+                  disabled={restoring}
+                  onClick={() => void restoreAllOnServer()}
+                  className="btn-primary btn-sheen inline-flex h-9 shrink-0 items-center gap-1.5 rounded-[10px] px-3.5 text-[12px] font-semibold text-ink-950 disabled:opacity-45"
+                >
+                  {restoring ? 'Queueing…' : `Restore on this server (${migration.missingHere})`}
+                </button>
+              </div>
+            )}
 
             {/* KPI Strip */}
             <div className="mt-6 grid grid-cols-2 gap-3 lg:grid-cols-4">

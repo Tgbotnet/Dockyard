@@ -1322,6 +1322,8 @@ function SettingsTab({
       setNewDomain('');
       if (res?.cloudflareSync?.ok) {
         toast.ok(`Added ${host} & synced Cloudflare Tunnel + DNS CNAME`);
+      } else if (res?.autoRedeployed) {
+        toast.info(`CF sync hit Unsupported Media Type — auto-redeploying service…`);
       } else if (res?.cloudflareSync && !res.cloudflareSync.ok) {
         toast.err(`Added ${host}, but Cloudflare sync failed: ${res.cloudflareSync.error}`);
       } else {
@@ -1338,11 +1340,26 @@ function SettingsTab({
   const syncDomainCf = async (domainId: string, host: string) => {
     setDomainBusy(`cf:${domainId}`);
     try {
-      await api(`/domains/${domainId}/sync-cloudflare`, { method: 'POST' });
+      await api(`/domains/${domainId}/sync-cloudflare`, { method: 'POST', body: {} });
       toast.ok(`Synced ${host} to Cloudflare Tunnel + DNS`);
       await onSaved();
     } catch (e: any) {
-      toast.err(e.message || 'Cloudflare sync failed');
+      const msg = String(e?.message || 'Cloudflare sync failed');
+      if (/unsupported media type|\b415\b/i.test(msg)) {
+        try {
+          await api(`/services/${detail.id}/deploy`, {
+            method: 'POST',
+            body: { environmentId },
+          });
+          toast.info(`CF sync hit Unsupported Media Type — auto-redeploying ${detail.name}…`);
+          await onSaved();
+          return;
+        } catch (depErr: any) {
+          toast.err(depErr?.message || msg);
+          return;
+        }
+      }
+      toast.err(msg);
     } finally {
       setDomainBusy(null);
     }
@@ -1351,7 +1368,7 @@ function SettingsTab({
   const verifyDomain = async (domainId: string) => {
     setDomainBusy(domainId);
     try {
-      const res = await api<any>(`/domains/${domainId}/verify`, { method: 'POST' });
+      const res = await api<any>(`/domains/${domainId}/verify`, { method: 'POST', body: {} });
       setVerifyState((p) => ({
         ...p,
         [domainId]: {

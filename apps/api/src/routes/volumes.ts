@@ -5,6 +5,7 @@ import { isValidHost, normalizeName, defaultDomain } from '@railclone/shared';
 import { ensureVolume, removeVolume } from '../lib/docker.js';
 import { config } from '../config.js';
 import { recordAudit } from '../lib/audit.js';
+import { createDeployment } from '../lib/deploy.js';
 import {
   buildDnsInstructions,
   getEffectiveCloudflareIds,
@@ -35,6 +36,10 @@ async function resolveServicePort(serviceId: string, environmentId?: string): Pr
       )
     : null;
   return dep?.port && dep.port > 0 ? Number(dep.port) : 3000;
+}
+
+function isUnsupportedMediaType(err?: string | null): boolean {
+  return Boolean(err && /unsupported media type|\b415\b/i.test(err));
 }
 
 export async function volumeRoutes(app: FastifyInstance) {
@@ -131,9 +136,23 @@ export async function volumeRoutes(app: FastifyInstance) {
     // Automatically sync Cloudflare Tunnel ingress + proxied CNAME when configured.
     const svcPort = await resolveServicePort(id, env.id);
     let cloudflareSync: any = null;
+    let autoRedeploy: { id: string } | null = null;
     const cfStatus = getEffectiveCloudflareIds();
     if (cfStatus.configured && body.skipCloudflare !== true) {
       cloudflareSync = await syncCloudflareDomain(host, { servicePort: svcPort });
+      if (!cloudflareSync.ok && isUnsupportedMediaType(cloudflareSync.error)) {
+        autoRedeploy = await createDeployment({ serviceId: id, environmentId: env.id }).catch(() => null);
+        if (autoRedeploy) {
+          await recordAudit({
+            action: 'domain.cloudflare_auto_redeploy',
+            targetType: 'domain',
+            targetId: row.id,
+            targetName: host,
+            environmentId: env.id,
+            detail: { reason: cloudflareSync.error, deploymentId: autoRedeploy.id },
+          });
+        }
+      }
       row = await queryOne(
         `UPDATE domains
             SET cf_synced = $2,
@@ -161,7 +180,12 @@ export async function volumeRoutes(app: FastifyInstance) {
       environmentId: env.id,
       detail: cloudflareSync ? { cfSynced: cloudflareSync.ok, action: cloudflareSync.action, servicePort: svcPort } : null,
     });
-    return reply.code(201).send({ ...enrichDomain(row, svcPort), cloudflareSync });
+    return reply.code(201).send({
+      ...enrichDomain(row, svcPort),
+      cloudflareSync,
+      autoRedeployed: Boolean(autoRedeploy),
+      deploymentId: autoRedeploy?.id || null,
+    });
   });
 
   // Manually trigger / retry Cloudflare Tunnel + DNS CNAME auto-sync for a domain.
@@ -205,7 +229,31 @@ export async function volumeRoutes(app: FastifyInstance) {
       environmentId: dom.environment_id,
       detail: { ok: sync.ok, action: sync.action, servicePort: svcPort, error: sync.error || null },
     });
-    if (!sync.ok) return reply.code(502).send({ error: sync.error || 'Cloudflare sync failed', sync });
+    if (!sync.ok) {
+      let autoRedeploy: { id: string } | null = null;
+      if (isUnsupportedMediaType(sync.error)) {
+        autoRedeploy = await createDeployment({
+          serviceId: dom.service_id,
+          environmentId: dom.environment_id,
+        }).catch(() => null);
+        if (autoRedeploy) {
+          await recordAudit({
+            action: 'domain.cloudflare_auto_redeploy',
+            targetType: 'domain',
+            targetId: id,
+            targetName: dom.host,
+            environmentId: dom.environment_id,
+            detail: { reason: sync.error, deploymentId: autoRedeploy.id },
+          });
+        }
+      }
+      return reply.code(502).send({
+        error: sync.error || 'Cloudflare sync failed',
+        sync,
+        autoRedeployed: Boolean(autoRedeploy),
+        deploymentId: autoRedeploy?.id || null,
+      });
+    }
     return { ...enrichDomain(updated, svcPort), cloudflareSync: sync };
   });
 

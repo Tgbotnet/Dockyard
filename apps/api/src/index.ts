@@ -7,6 +7,7 @@ import fastifyStatic from '@fastify/static';
 import { config } from './config.js';
 import { initDb, query, queryOne } from './db.js';
 import { docker, removeContainerById } from './lib/docker.js';
+import { reconcileDeployments, reconcileSingleDeployment } from './lib/reconcile.js';
 import { redis, newRedis, CHANNELS, publish } from './lib/redis.js';
 import { verifySessionToken } from './lib/crypto.js';
 import { authRoutes, PUBLIC_API_PATHS } from './routes/auth.js';
@@ -67,11 +68,24 @@ async function main() {
   // Keep the raw body so GitHub webhook signatures can be verified.
   app.addContentTypeParser('application/json', { parseAs: 'string' }, (req, body, done) => {
     (req as any).rawBody = body;
-    if (typeof body === 'string' && body.length === 0) return done(null, {});
+    if (typeof body === 'string' && body.trim().length === 0) return done(null, {});
     try {
       done(null, JSON.parse(body as string));
     } catch (err) {
       done(err as Error, undefined);
+    }
+  });
+
+  // Avoid Fastify 415 "Unsupported Media Type" when proxies/browsers send empty POSTs
+  // (e.g. logout, CF sync, verify) with missing or text/plain Content-Type.
+  app.addContentTypeParser('*', { parseAs: 'string' }, (req, body, done) => {
+    const raw = typeof body === 'string' ? body : '';
+    (req as any).rawBody = raw;
+    if (!raw.trim()) return done(null, {});
+    try {
+      done(null, JSON.parse(raw));
+    } catch {
+      done(null, {});
     }
   });
 
@@ -362,10 +376,68 @@ async function main() {
         return;
       }
       const container = docker.getContainer(dep.container_id);
-      const info = await container.inspect();
+      let info: any = null;
+      try {
+        info = await container.inspect();
+      } catch (err: any) {
+        if (err?.statusCode === 404) {
+          const svcRow = await queryOne<{ name: string; restart_policy: string | null }>(
+            'SELECT name, restart_policy FROM services WHERE id = $1',
+            [serviceId]
+          );
+          await reconcileSingleDeployment(
+            {
+              id: dep.id,
+              service_id: dep.service_id,
+              environment_id: dep.environment_id,
+              container_id: dep.container_id,
+              container_name: dep.container_name,
+              service_name: svcRow?.name || serviceId,
+              restart_policy: svcRow?.restart_policy || 'unless-stopped',
+              docker_id: dep.docker_id || null,
+            },
+            false
+          );
+          socket.send(
+            JSON.stringify({
+              type: 'info',
+              message: 'Container not found (removed or lost after restart). Status updated to Stopped — click Redeploy to start it.',
+            })
+          );
+          return;
+        }
+        throw err;
+      }
       if (!info.State.Running) {
-        socket.send(JSON.stringify({ type: 'info', message: `Container is ${info.State.Status}.` }));
-        return;
+        const svcRow = await queryOne<{ name: string; restart_policy: string | null }>(
+          'SELECT name, restart_policy FROM services WHERE id = $1',
+          [serviceId]
+        );
+        const result = await reconcileSingleDeployment(
+          {
+            id: dep.id,
+            service_id: dep.service_id,
+            environment_id: dep.environment_id,
+            container_id: dep.container_id,
+            container_name: dep.container_name,
+            service_name: svcRow?.name || serviceId,
+            restart_policy: svcRow?.restart_policy || 'unless-stopped',
+            docker_id: dep.docker_id || null,
+          },
+          true
+        );
+        if (result === 'restarted') {
+          socket.send(JSON.stringify({ type: 'info', message: 'Container was stopped — restarted automatically.' }));
+          info = await container.inspect();
+        } else {
+          socket.send(
+            JSON.stringify({
+              type: 'info',
+              message: `Container is not running (state: ${info.State.Status}). Status synced to ${result}. Click Restart or Redeploy to start it.`,
+            })
+          );
+          return;
+        }
       }
       const tty = Boolean(info.Config?.Tty);
       const logStream = (await container.logs({
@@ -556,6 +628,7 @@ async function main() {
 
   await app.listen({ port: config.port, host: config.host });
   console.log(`[api] listening on http://${config.host}:${config.port}`);
+  void reconcileDeployments(true);
 }
 
 main().catch((err) => {
