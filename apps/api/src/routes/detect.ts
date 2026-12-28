@@ -20,6 +20,7 @@ export interface DetectResult {
   runtime: string; // node | python | go | rust | ruby | dockerfile | static | image | unknown
   label: string;
   dockerfile: string | null;
+  image?: string | null;
   buildCommand: string | null;
   startCommand: string | null;
   port: number | null;
@@ -27,6 +28,58 @@ export interface DetectResult {
   branch: string | null;
   evidence: string[];
   notes: string[];
+}
+
+const INFRA_IMAGE_RE =
+  /^(postgres|redis|mysql|mariadb|mongo|valkey|rabbitmq|memcached|traefik|nginx-proxy|caddy|watchtower)(:|\/|$)/i;
+
+/**
+ * Detect when the user pastes a direct Docker image reference or a GitHub/GHCR
+ * container package URL into the Git Repo field, and normalize it to an image ref.
+ */
+export function parseDirectDockerImageInput(raw: string): string | null {
+  const s = raw.trim();
+  if (!s) return null;
+
+  // GitHub package URLs:
+  //   https://github.com/<owner>/<repo>/pkgs/container/<pkg>
+  //   https://github.com/orgs/<owner>/packages/container/package/<pkg>
+  //   https://github.com/users/<owner>/packages/container/package/<pkg>
+  const ghPkg = s.match(
+    /^https?:\/\/github\.com\/([^/\s]+)\/[^/\s]+\/pkgs\/container\/([^/?#\s]+)/i
+  );
+  if (ghPkg) {
+    const owner = ghPkg[1].toLowerCase();
+    const pkg = decodeURIComponent(ghPkg[2]).toLowerCase();
+    return `ghcr.io/${owner}/${pkg}:latest`;
+  }
+  const ghOrgPkg = s.match(
+    /^https?:\/\/github\.com\/(?:orgs|users)\/([^/\s]+)\/packages\/container\/package\/([^/?#\s]+)/i
+  );
+  if (ghOrgPkg) {
+    const owner = ghOrgPkg[1].toLowerCase();
+    const pkg = decodeURIComponent(ghOrgPkg[2]).toLowerCase();
+    return `ghcr.io/${owner}/${pkg}:latest`;
+  }
+
+  // https://ghcr.io/owner/image[:tag] or https://docker.io/...
+  const httpReg = s.match(
+    /^https?:\/\/((?:ghcr\.io|docker\.io|index\.docker\.io|quay\.io|gcr\.io|public\.ecr\.aws)\/[^\s?#]+)/i
+  );
+  if (httpReg) {
+    return httpReg[1].replace(/\/+$/, '');
+  }
+
+  // Bare registry reference pasted into repo URL field (no scheme)
+  if (
+    !/^https?:\/\//i.test(s) &&
+    !/^git@/i.test(s) &&
+    /^(?:ghcr\.io|docker\.io|quay\.io|gcr\.io|public\.ecr\.aws)\/[^\s]+$/i.test(s)
+  ) {
+    return s;
+  }
+
+  return null;
 }
 
 function redact(text: string, extraSecrets: string[] = []): string {
@@ -179,9 +232,19 @@ export async function detectRepo(
     };
 
     // Dockerfile wins if present — Render sets Language to Docker in that case.
-    for (const df of ['Dockerfile', 'dockerfile']) {
+    for (const df of [
+      'Dockerfile',
+      'dockerfile',
+      'Containerfile',
+      'Dockerfile.prod',
+      'Dockerfile.production',
+      'docker/Dockerfile',
+      '.docker/Dockerfile',
+      'deploy/Dockerfile',
+      'app/Dockerfile',
+    ]) {
       if (await has(df)) {
-        evidence.push(`${df} found at repo root`);
+        evidence.push(`${df} found in repository`);
         return {
           kind: 'repo',
           runtime: 'dockerfile',
@@ -194,6 +257,77 @@ export async function detectRepo(
           branch: actualBranch,
           evidence,
           notes: ['Builds from your Dockerfile; no build command applies.'],
+        };
+      }
+    }
+
+    // Check Compose files for a `build:` Dockerfile or a prebuilt Docker `image:`.
+    for (const composeFile of [
+      'docker-compose.yml',
+      'docker-compose.yaml',
+      'compose.yml',
+      'compose.yaml',
+    ]) {
+      const rawCompose = await read(composeFile);
+      if (!rawCompose) continue;
+      const buildCtxMatch = rawCompose.match(/^\s{4,8}context:\s*['"]?([^\s'"#]+)['"]?\s*$/m);
+      const buildSimpleMatch = rawCompose.match(/^\s{4,6}build:\s*['"]?([^\s'"#]+)['"]?\s*$/m);
+      const buildDfMatch = rawCompose.match(/^\s{4,8}dockerfile:\s*['"]?([^\s'"#]+)['"]?\s*$/m);
+      if (buildCtxMatch || buildSimpleMatch || buildDfMatch) {
+        const relCtx = (buildCtxMatch?.[1] || buildSimpleMatch?.[1] || '.').trim();
+        const ctxDir = path.resolve(dir, relCtx);
+        const safeCtx =
+          ctxDir.startsWith(path.resolve(dir) + path.sep) || ctxDir === path.resolve(dir)
+            ? ctxDir
+            : dir;
+        const dfRel = (buildDfMatch?.[1] || 'Dockerfile').trim();
+        const repoRelDf = path.relative(dir, path.join(safeCtx, dfRel));
+        if (repoRelDf && !repoRelDf.startsWith('..') && (await has(repoRelDf))) {
+          evidence.push(`${repoRelDf} referenced by ${composeFile}`);
+          return {
+            kind: 'repo',
+            runtime: 'dockerfile',
+            label: 'Docker',
+            dockerfile: repoRelDf,
+            buildCommand: null,
+            startCommand: null,
+            port: await dockerfilePort(await read(repoRelDf)),
+            healthcheckPath: '/',
+            branch: actualBranch,
+            evidence,
+            notes: [`Builds from ${repoRelDf} (detected via ${composeFile}).`],
+          };
+        }
+      }
+
+      const images: string[] = [];
+      for (const line of rawCompose.split(/\r?\n/)) {
+        const m = line.match(/^\s{4,8}image:\s*['"]?([^\s'"#]+)['"]?\s*$/);
+        if (m?.[1] && !m[1].includes('${')) images.push(m[1].trim());
+      }
+      const nonInfra = images.find((img) => !INFRA_IMAGE_RE.test(img));
+      const picked = nonInfra || images[0];
+      if (picked) {
+        let port: number | null = null;
+        try {
+          port = await detectImagePort(picked);
+        } catch {
+          port = null;
+        }
+        evidence.push(`Docker image "${picked}" found in ${composeFile}`);
+        return {
+          kind: 'image',
+          runtime: 'image',
+          label: 'Docker Image',
+          dockerfile: null,
+          image: picked,
+          buildCommand: null,
+          startCommand: null,
+          port,
+          healthcheckPath: '/',
+          branch: actualBranch,
+          evidence,
+          notes: [`Detected Docker image "${picked}" in ${composeFile} — switched to Docker Image deployment.`],
         };
       }
     }
@@ -373,6 +507,7 @@ export async function detectImage(image: string): Promise<DetectResult> {
     runtime: 'image',
     label: 'Docker Image',
     dockerfile: null,
+    image: image.trim(),
     buildCommand: null,
     startCommand: null,
     port,
@@ -401,13 +536,23 @@ export async function detectRoutes(app: FastifyInstance) {
       return detectImage(body.image.trim());
     }
     if (!body.repoUrl?.trim()) return reply.code(400).send({ error: 'Repository URL is required' });
+    const rawRepo = body.repoUrl.trim();
+    const directImage = parseDirectDockerImageInput(rawRepo);
+    if (directImage) {
+      const imgRes = await detectImage(directImage);
+      return {
+        ...imgRes,
+        evidence: [`detected Docker image reference "${directImage}"`, ...imgRes.evidence],
+        notes: [`Switched to Docker Image deployment for ${directImage}.`, ...imgRes.notes],
+      };
+    }
     if (activeDetects >= MAX_CONCURRENT_DETECTS) {
       return reply.code(429).send({ error: 'Too many repository detections running. Please retry shortly.' });
     }
     activeDetects++;
     try {
       return await detectRepo(
-        body.repoUrl.trim(),
+        rawRepo,
         body.branch?.trim() || undefined,
         body.gitUsername?.trim() || undefined,
         body.gitToken || undefined

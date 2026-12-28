@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useState } from 'react';
+import { FormEvent, useEffect, useRef, useState } from 'react';
 import {
   Box,
   ChevronDown,
@@ -21,6 +21,7 @@ interface DetectResult {
   runtime: string;
   label: string;
   dockerfile: string | null;
+  image?: string | null;
   buildCommand: string | null;
   startCommand: string | null;
   port: number | null;
@@ -92,6 +93,8 @@ export default function NewServiceModal({
   const [detecting, setDetecting] = useState(false);
   const [detected, setDetected] = useState<DetectResult | null>(null);
   const [detectErr, setDetectErr] = useState('');
+  const [switchedNotice, setSwitchedNotice] = useState('');
+  const lastAutoDetectRef = useRef('');
   const [busy, setBusy] = useState(false);
   const [tplBusy, setTplBusy] = useState<string | null>(null);
   const [err, setErr] = useState('');
@@ -123,6 +126,8 @@ export default function NewServiceModal({
     setEnvRaw('');
     setDetected(null);
     setDetectErr('');
+    setSwitchedNotice('');
+    lastAutoDetectRef.current = '';
     setErr('');
     setCreatedService(null);
   }, [open, initialSource]);
@@ -144,9 +149,13 @@ export default function NewServiceModal({
 
   if (!open) return null;
 
-  async function detect() {
+  async function detect(overrideRepoUrl?: string) {
     if (sourceType === 'template') return;
+    const effectiveRepoUrl = (overrideRepoUrl ?? repoUrl).trim();
+    if (sourceType === 'repo' && !effectiveRepoUrl) return;
+    if (sourceType === 'image' && !image.trim()) return;
     setDetectErr('');
+    setSwitchedNotice('');
     setDetecting(true);
     try {
       const r = await api<DetectResult>('/detect', {
@@ -155,7 +164,7 @@ export default function NewServiceModal({
           sourceType === 'repo'
             ? {
                 sourceType: 'repo',
-                repoUrl: repoUrl.trim(),
+                repoUrl: effectiveRepoUrl,
                 branch: branch.trim() || undefined,
                 gitUsername: gitUsername.trim() || undefined,
                 gitToken: gitToken.trim() || undefined,
@@ -163,6 +172,18 @@ export default function NewServiceModal({
             : { sourceType: 'image', image: image.trim() },
       });
       setDetected(r);
+      if (sourceType === 'repo' && r.kind === 'image' && r.image) {
+        setSourceType('image');
+        setImage(r.image);
+        setDockerfilePath('');
+        setBuildCommand('');
+        if (r.port) setPort(String(r.port));
+        if (!nameTouched) setName(suggestName('image', r.image));
+        setSwitchedNotice(
+          `Detected Docker image "${r.image}" — switched to Docker Image deployment.`
+        );
+        return;
+      }
       if (r.branch) setBranch(r.branch);
       if (r.dockerfile && !dockerfilePath.trim()) setDockerfilePath(r.dockerfile);
       if (r.buildCommand && !buildCommand.trim()) setBuildCommand(r.buildCommand);
@@ -173,6 +194,19 @@ export default function NewServiceModal({
     } finally {
       setDetecting(false);
     }
+  }
+
+  function maybeAutoDetectRepo(raw: string) {
+    const clean = raw.trim();
+    if (!clean || sourceType !== 'repo' || detecting) return;
+    if (lastAutoDetectRef.current === clean) return;
+    const looksLikeUrlOrImage =
+      /^https?:\/\/[^\s]+/i.test(clean) ||
+      /^git@[a-zA-Z0-9._-]+:[^\s]+/.test(clean) ||
+      /^(?:ghcr\.io|docker\.io|quay\.io|gcr\.io|public\.ecr\.aws)\/[^\s]+$/i.test(clean);
+    if (!looksLikeUrlOrImage) return;
+    lastAutoDetectRef.current = clean;
+    void detect(clean);
   }
 
   async function deployTemplate(tpl: TemplateInfo) {
@@ -310,6 +344,7 @@ export default function NewServiceModal({
                     setSourceType(tab.id);
                     setDetected(null);
                     setDetectErr('');
+                    setSwitchedNotice('');
                     setErr('');
                   }}
                   className={`flex h-8 items-center justify-center gap-1.5 rounded-[7px] font-medium transition ${
@@ -373,6 +408,13 @@ export default function NewServiceModal({
                       autoFocus
                       value={repoUrl}
                       onChange={(e) => setRepoUrl(e.target.value)}
+                      onBlur={(e) => maybeAutoDetectRepo(e.target.value)}
+                      onPaste={(e) => {
+                        const pasted = e.clipboardData.getData('text');
+                        if (pasted) {
+                          setTimeout(() => maybeAutoDetectRepo(pasted), 30);
+                        }
+                      }}
                       placeholder="https://github.com/org/repo"
                       className="h-10 w-full rounded-[10px] border border-ink-700 bg-ink-900 px-3 text-[13px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
                     />
@@ -574,6 +616,11 @@ export default function NewServiceModal({
                   </button>
                 </div>
                 {detectErr && <p className="mt-2 text-[11.5px] text-err-300">{detectErr}</p>}
+                {switchedNotice && (
+                  <p className="mt-2 rounded-[8px] border border-info-400/25 bg-info-950/50 px-2.5 py-1.5 text-[11.5px] text-info-200">
+                    {switchedNotice}
+                  </p>
+                )}
                 {detected && (
                   <div className="mt-2.5 space-y-1 border-t border-ink-700/70 pt-2.5 text-[11.5px]">
                     <div className="flex items-center gap-2 text-ok-300">
@@ -592,6 +639,11 @@ export default function NewServiceModal({
                     {detected.evidence.map((line, i) => (
                       <div key={i} className="text-ink-400">
                         • {line}
+                      </div>
+                    ))}
+                    {detected.notes.map((line, i) => (
+                      <div key={`n-${i}`} className="text-ink-500">
+                        {line}
                       </div>
                     ))}
                   </div>

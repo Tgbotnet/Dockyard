@@ -34,7 +34,11 @@ export async function insightRoutes(app: FastifyInstance) {
            JOIN services s ON s.id = d.service_id
            JOIN projects p ON p.id = s.project_id
            JOIN environments e ON e.id = d.environment_id
-          ${q.projectId ? 'WHERE p.id = $2' : ''}
+          ${
+            q.projectId
+              ? "WHERE p.id = $2 AND (d.status = 'active' OR COALESCE(d.finished_at, d.created_at) >= now() - interval '10 days')"
+              : "WHERE (d.status = 'active' OR COALESCE(d.finished_at, d.created_at) >= now() - interval '10 days')"
+          }
           ORDER BY at DESC
           LIMIT $1`,
         q.projectId ? [limit, q.projectId] : [limit]
@@ -58,7 +62,11 @@ export async function insightRoutes(app: FastifyInstance) {
            FROM audit_events a
            LEFT JOIN projects p ON p.id = a.project_id
            LEFT JOIN environments e ON e.id = a.environment_id
-          ${q.projectId ? "WHERE a.project_id = $2 AND a.action <> 'auth.login'" : "WHERE a.action <> 'auth.login'"}
+          ${
+            q.projectId
+              ? "WHERE a.project_id = $2 AND a.action <> 'auth.login' AND a.created_at >= now() - interval '7 days'"
+              : "WHERE a.action <> 'auth.login' AND a.created_at >= now() - interval '7 days'"
+          }
           ORDER BY a.created_at DESC
           LIMIT $1`,
         q.projectId ? [limit, q.projectId] : [limit]
@@ -81,6 +89,7 @@ export async function insightRoutes(app: FastifyInstance) {
                   CASE WHEN success THEN 'login_ok' ELSE 'login_failed' END AS status,
                   COALESCE(ip, 'unknown IP') AS detail
              FROM login_events
+            WHERE created_at >= now() - interval '7 days'
             ORDER BY created_at DESC
             LIMIT $1`,
           [Math.min(limit, 50)]

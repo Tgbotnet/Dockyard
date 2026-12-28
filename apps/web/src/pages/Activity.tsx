@@ -108,7 +108,7 @@ export default function ActivityPage() {
                   Activity &amp; Audit
                 </h1>
                 <p className="mt-1 text-[13px] text-ink-400">
-                  Unified feed of deployments, configuration changes, and admin sign-ins across every project.
+                  Unified feed of deployments, configuration changes, and admin sign-ins across every project. Activity auto-deletes after 7 days; deployment history after 10 days.
                 </p>
               </div>
               <button
