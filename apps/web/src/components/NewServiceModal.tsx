@@ -79,6 +79,7 @@ export default function NewServiceModal({
   const [buildCommand, setBuildCommand] = useState('');
   const [startCommand, setStartCommand] = useState('');
   const [port, setPort] = useState('');
+  const [portDraft, setPortDraft] = useState('');
   const [healthcheckPath, setHealthcheckPath] = useState('/');
   const [publicNetworking, setPublicNetworking] = useState(true);
   const [autoDeploy, setAutoDeploy] = useState(true);
@@ -113,6 +114,7 @@ export default function NewServiceModal({
     setBuildCommand('');
     setStartCommand('');
     setPort('');
+    setPortDraft('');
     setHealthcheckPath('/');
     setPublicNetworking(true);
     setAutoDeploy(true);
@@ -177,7 +179,10 @@ export default function NewServiceModal({
         setImage(r.image);
         setDockerfilePath('');
         setBuildCommand('');
-        if (r.port) setPort(String(r.port));
+        if (r.port) {
+          setPort(String(r.port));
+          setPortDraft(String(r.port));
+        }
         if (!nameTouched) setName(suggestName('image', r.image));
         setSwitchedNotice(
           `Detected Docker image "${r.image}" — switched to Docker Image deployment.`
@@ -188,7 +193,10 @@ export default function NewServiceModal({
       if (r.dockerfile && !dockerfilePath.trim()) setDockerfilePath(r.dockerfile);
       if (r.buildCommand && !buildCommand.trim()) setBuildCommand(r.buildCommand);
       if (r.startCommand && !startCommand.trim()) setStartCommand(r.startCommand);
-      if (r.port && !port.trim()) setPort(String(r.port));
+      if (r.port && !port.trim()) {
+        setPort(String(r.port));
+        setPortDraft(String(r.port));
+      }
     } catch (e: any) {
       setDetectErr(e.message || 'Detection failed');
     } finally {
@@ -667,13 +675,81 @@ export default function NewServiceModal({
                   />
                 </div>
                 <div>
-                  <label className="mb-1.5 block text-[12px] font-medium text-ink-400">Port</label>
-                  <input
-                    value={port}
-                    onChange={(e) => setPort(e.target.value)}
-                    placeholder="3000"
-                    className="h-10 w-full rounded-[10px] border border-ink-700 bg-ink-900 px-3 font-mono text-[13px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
-                  />
+                  <label className="mb-1.5 flex items-center justify-between text-[12px] font-medium text-ink-400">
+                    <span>Port</span>
+                    <span className={`font-mono text-[10px] ${port ? 'text-ok-400' : 'text-ink-500'}`}>
+                      {port ? `set: ${port}` : 'NULL'}
+                    </span>
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      inputMode="numeric"
+                      value={portDraft}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        setPortDraft(v);
+                        if (!v.trim()) setPort('');
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          const raw = portDraft.trim();
+                          if (!raw) {
+                            setPort('');
+                            return;
+                          }
+                          const n = Number(raw);
+                          if (!Number.isInteger(n) || n < 1 || n > 65535) {
+                            setErr('Port must be a number between 1 and 65535');
+                            return;
+                          }
+                          setErr('');
+                          setPort(String(n));
+                        }
+                      }}
+                      placeholder="None"
+                      className="h-10 min-w-0 flex-1 rounded-[10px] border border-ink-700 bg-ink-900 px-3 font-mono text-[13px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const raw = portDraft.trim();
+                        if (!raw) {
+                          setPort('');
+                          setErr('');
+                          return;
+                        }
+                        const n = Number(raw);
+                        if (!Number.isInteger(n) || n < 1 || n > 65535) {
+                          setErr('Port must be a number between 1 and 65535');
+                          return;
+                        }
+                        setErr('');
+                        setPort(String(n));
+                      }}
+                      className={`h-10 shrink-0 rounded-[10px] border px-2.5 text-[11.5px] font-semibold transition ${
+                        port && port === portDraft.trim()
+                          ? 'border-ok-400/50 bg-ok-950/70 text-ok-300'
+                          : 'border-ink-700 bg-ink-800 text-ink-200 hover:bg-ink-750 hover:text-ink-100'
+                      }`}
+                    >
+                      {port && port === portDraft.trim() ? 'OK ✓' : 'OK'}
+                    </button>
+                    {(port || portDraft) && (
+                      <button
+                        type="button"
+                        title="Clear port (NULL)"
+                        aria-label="Clear port"
+                        onClick={() => {
+                          setPortDraft('');
+                          setPort('');
+                        }}
+                        className="flex h-10 w-8 shrink-0 items-center justify-center rounded-[10px] border border-ink-700 bg-ink-900 text-ink-500 hover:border-err-400/40 hover:text-err-300"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
 

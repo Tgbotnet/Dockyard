@@ -1215,6 +1215,7 @@ function SettingsTab({
   });
 
   const [form, setForm] = useState(() => makeForm(detail));
+  const [portDraft, setPortDraft] = useState(() => (detail.port ? String(detail.port) : ''));
   const [baseline, setBaseline] = useState(() => stableStringify(makeForm(detail)));
   const [saving, setSaving] = useState(false);
 
@@ -1258,6 +1259,7 @@ function SettingsTab({
   useEffect(() => {
     const f = makeForm(detail);
     setForm(f);
+    setPortDraft(f.port);
     setBaseline(stableStringify(f));
   }, [detail.id, detail.name, detail.updated_at]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -1502,17 +1504,88 @@ function SettingsTab({
           <div>
             <label className="mb-1 flex items-center justify-between text-[11.5px] text-ink-400">
               <span>Port</span>
-              {detail.activeDeployment && (detail.activeDeployment as any).port && (
+              {form.port ? (
                 <span className="font-mono text-[10px] text-ok-400">
-                  live: {(detail.activeDeployment as any).port}
+                  set: {form.port}
+                  {detail.activeDeployment && (detail.activeDeployment as any).port
+                    ? ` · live: ${(detail.activeDeployment as any).port}`
+                    : ''}
                 </span>
+              ) : (
+                <span className="font-mono text-[10px] text-ink-500">NULL (no port)</span>
               )}
             </label>
-            <input
-              value={form.port}
-              onChange={(e) => setForm({ ...form, port: e.target.value })}
-              className="h-9 w-full rounded-[8px] border border-ink-700 bg-ink-900 px-2.5 font-mono text-[12.5px] text-ink-100 focus:border-brand-400"
-            />
+            <div className="flex items-center gap-1.5">
+              <input
+                inputMode="numeric"
+                value={portDraft}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setPortDraft(v);
+                  if (!v.trim()) setForm({ ...form, port: '' });
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    const n = Number(portDraft.trim());
+                    if (!portDraft.trim()) {
+                      setForm({ ...form, port: '' });
+                      return;
+                    }
+                    if (!Number.isInteger(n) || n < 1 || n > 65535) {
+                      toast.err('Port must be between 1 and 65535');
+                      return;
+                    }
+                    setForm({ ...form, port: String(n) });
+                    toast.ok(`Port set to ${n} — click Save to apply`);
+                  }
+                }}
+                placeholder="No port"
+                className="h-9 min-w-0 flex-1 rounded-[8px] border border-ink-700 bg-ink-900 px-2.5 font-mono text-[12.5px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  const raw = portDraft.trim();
+                  if (!raw) {
+                    setForm({ ...form, port: '' });
+                    toast.info('Port cleared (NULL)');
+                    return;
+                  }
+                  const n = Number(raw);
+                  if (!Number.isInteger(n) || n < 1 || n > 65535) {
+                    toast.err('Port must be between 1 and 65535');
+                    return;
+                  }
+                  setForm({ ...form, port: String(n) });
+                  toast.ok(`Port set to ${n} — click Save to apply`);
+                }}
+                className={`h-9 shrink-0 rounded-[8px] border px-2.5 text-[11.5px] font-semibold transition ${
+                  form.port && form.port === portDraft.trim()
+                    ? 'border-ok-400/50 bg-ok-950/70 text-ok-300'
+                    : 'border-ink-700 bg-ink-800 text-ink-200 hover:bg-ink-750 hover:text-ink-100'
+                }`}
+              >
+                {form.port && form.port === portDraft.trim() ? 'OK ✓' : 'OK'}
+              </button>
+              {(form.port || portDraft) && (
+                <button
+                  type="button"
+                  title="Clear port (set to NULL)"
+                  aria-label="Clear port"
+                  onClick={() => {
+                    setPortDraft('');
+                    setForm({ ...form, port: '' });
+                  }}
+                  className="flex h-9 w-8 shrink-0 items-center justify-center rounded-[8px] border border-ink-700 bg-ink-900 text-ink-500 hover:border-err-400/40 hover:text-err-300"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+            <p className="mt-1 text-[10px] text-ink-500">
+              Press <strong className="text-ink-300">OK</strong> to set a port. Otherwise it stays <code className="font-mono">NULL</code> (worker mode).
+            </p>
           </div>
         </div>
 

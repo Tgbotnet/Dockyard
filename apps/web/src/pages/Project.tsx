@@ -231,7 +231,7 @@ function FlowEdge({ id, sourceX, sourceY, targetX, targetY, sourcePosition, targ
 const nodeTypes = { service: ServiceNode };
 const edgeTypes = { flow: FlowEdge };
 
-const AUTO_FIT_OPTIONS = { padding: 0.14, minZoom: 0.65, maxZoom: 1 } as const;
+const AUTO_FIT_OPTIONS = { padding: 0.14, minZoom: 0.75, maxZoom: 1 } as const;
 const MANUAL_FIT_OPTIONS = { padding: 0.14, minZoom: 0.5, maxZoom: 1, duration: 250 } as const;
 
 function ProjectCanvasInner() {
@@ -453,10 +453,34 @@ function ProjectCanvasInner() {
   }, [canvas, selectedServiceId, handleQuickAction, setNodes, setEdges]);
 
   // Fit the viewport once after nodes are measured, keeping cards readable.
+  // If a stray drag left a small set of nodes far apart (e.g. >900px vertical gap),
+  // focus on the first node at a readable zoom instead of zooming out over empty space.
   useEffect(() => {
     if (fittedRef.current || !nodesInitialized || !canvas || canvas.services.length === 0) return;
     fittedRef.current = true;
     const rafId = window.requestAnimationFrame(() => {
+      const current = rf.getNodes();
+      if (current.length > 0 && current.length <= 4) {
+        let minX = Infinity;
+        let minY = Infinity;
+        let maxX = -Infinity;
+        let maxY = -Infinity;
+        for (const n of current) {
+          const w = n.measured?.width ?? 278;
+          const h = n.measured?.height ?? 120;
+          minX = Math.min(minX, n.position.x);
+          minY = Math.min(minY, n.position.y);
+          maxX = Math.max(maxX, n.position.x + w);
+          maxY = Math.max(maxY, n.position.y + h);
+        }
+        if (maxY - minY > 900 || maxX - minX > 1400) {
+          const first = current[0]!;
+          const fw = first.measured?.width ?? 278;
+          const fh = first.measured?.height ?? 120;
+          void rf.setCenter(first.position.x + fw / 2, first.position.y + fh / 2, { zoom: 0.9 });
+          return;
+        }
+      }
       void rf.fitView(AUTO_FIT_OPTIONS);
     });
     return () => window.cancelAnimationFrame(rafId);
