@@ -52,6 +52,21 @@ if command -v systemctl >/dev/null 2>&1; then
   fi
 fi
 
+# Detect when a larger separate /data disk exists while Docker still uses /var/lib/docker.
+if [ -d /data ]; then
+  ROOT_AVAIL_KB="$(df -Pk / 2>/dev/null | awk 'NR==2 {print $4}' || echo 0)"
+  DATA_AVAIL_KB="$(df -Pk /data 2>/dev/null | awk 'NR==2 {print $4}' || echo 0)"
+  DOCKER_ROOT="$(docker info --format '{{.DockerRootDir}}' 2>/dev/null || echo '/var/lib/docker')"
+  if [ "${DATA_AVAIL_KB:-0}" -gt "${ROOT_AVAIL_KB:-0}" ] && [ "${DOCKER_ROOT}" = "/var/lib/docker" ]; then
+    info "Detected larger /data disk ($((DATA_AVAIL_KB / 1024 / 1024))G free) vs / ($((ROOT_AVAIL_KB / 1024 / 1024))G free)."
+    info "Docker is currently storing images in ${DOCKER_ROOT} on /. Move it to /data/docker if / runs low."
+    if ! grep -q '^BUILD_DIR=' .env 2>/dev/null; then
+      echo "BUILD_DIR=/data/railclone-builds" >> .env
+      ok "Set BUILD_DIR=/data/railclone-builds in .env"
+    fi
+  fi
+fi
+
 # --- pull latest image + start ---
 PROFILE_ARGS=()
 if [ -n "${DATABASE_URL:-}" ]; then

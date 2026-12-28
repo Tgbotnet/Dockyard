@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { query } from '../db.js';
-import { docker, getSystemDiskUsage } from '../lib/docker.js';
+import { docker, getSystemDiskUsage, pruneDockerJunk } from '../lib/docker.js';
 import { computeContainerStats } from '../lib/metrics.js';
 import { recordAudit } from '../lib/audit.js';
 import { TEMPLATES } from './templates.js';
@@ -338,26 +338,11 @@ export async function insightRoutes(app: FastifyInstance) {
     };
   });
 
-  // Safe prune of dangling Docker images, old build logs (>14d), and old metrics (>24h).
+  // Safe prune of dangling & unused Docker images, build cache, old build logs (>10d), and old metrics (>24h).
   app.post('/api/system/prune', async () => {
-    let imagesReclaimedBytes = 0;
-    let imagesDeleted = 0;
-    try {
-      const res = await docker.pruneImages({ filters: { dangling: { true: true } } });
-      imagesReclaimedBytes = Number(res?.SpaceReclaimed || 0);
-      imagesDeleted = (res?.ImagesDeleted || []).length;
-    } catch {
-      /* ignore */
-    }
-    let networksDeleted = 0;
-    try {
-      const res = await docker.pruneNetworks();
-      networksDeleted = (res?.NetworksDeleted || []).length;
-    } catch {
-      /* ignore */
-    }
+    const dockerPrune = await pruneDockerJunk({ unusedAge: '0', includeBuildCache: true });
     const logRes = await query(
-      `DELETE FROM build_logs WHERE created_at < now() - interval '14 days' RETURNING id`
+      `DELETE FROM build_logs WHERE created_at < now() - interval '10 days' RETURNING id`
     ).catch(() => []);
     const metRes = await query(
       `DELETE FROM metrics_samples WHERE created_at < now() - interval '24 hours' RETURNING id`
@@ -367,18 +352,20 @@ export async function insightRoutes(app: FastifyInstance) {
       targetType: 'system',
       targetName: 'docker+db',
       detail: {
-        imagesDeleted,
-        imagesReclaimedBytes,
-        networksDeleted,
+        imagesDeleted: dockerPrune.imagesDeleted,
+        imagesReclaimedBytes: dockerPrune.imagesReclaimedBytes,
+        buildCacheReclaimedBytes: dockerPrune.buildCacheReclaimedBytes,
+        networksDeleted: dockerPrune.networksDeleted,
         buildLogsDeleted: logRes.length,
         metricsDeleted: metRes.length,
       },
     });
     return {
       ok: true,
-      imagesDeleted,
-      imagesReclaimedBytes,
-      networksDeleted,
+      imagesDeleted: dockerPrune.imagesDeleted,
+      imagesReclaimedBytes: dockerPrune.imagesReclaimedBytes,
+      buildCacheReclaimedBytes: dockerPrune.buildCacheReclaimedBytes,
+      networksDeleted: dockerPrune.networksDeleted,
       buildLogsDeleted: logRes.length,
       metricsDeleted: metRes.length,
     };

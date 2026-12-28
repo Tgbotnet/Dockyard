@@ -13,6 +13,7 @@ import {
   startContainer,
   removeServiceContainers,
   detectImagePort,
+  pruneDockerJunk,
   pullImage,
   removeContainerById,
   stopContainerById,
@@ -975,6 +976,13 @@ export async function performDeploy(
   } finally {
     if (buildDir) {
       await fs.rm(buildDir, { recursive: true, force: true }).catch(() => {});
+    }
+    if (config.autoPruneDocker) {
+      // Remove dangling layers & build cache left by this deploy so small disks never fill up.
+      void pruneDockerJunk({
+        unusedAge: config.autoPruneImageAge,
+        includeBuildCache: Boolean(buildDir),
+      }).catch(() => {});
     }
   }
 }

@@ -1,4 +1,6 @@
+import { config } from '../config.js';
 import { pool } from '../db.js';
+import { pruneDockerJunk } from './docker.js';
 
 export const ACTIVITY_RETENTION_DAYS = 7;
 export const DEPLOYMENT_RETENTION_DAYS = 10;
@@ -19,9 +21,18 @@ export async function pruneOldData(): Promise<{
   loginEvents: number;
   webhookDeliveries: number;
   deployments: number;
+  dockerImagesDeleted: number;
+  dockerReclaimedBytes: number;
 }> {
   if (running) {
-    return { auditEvents: 0, loginEvents: 0, webhookDeliveries: 0, deployments: 0 };
+    return {
+      auditEvents: 0,
+      loginEvents: 0,
+      webhookDeliveries: 0,
+      deployments: 0,
+      dockerImagesDeleted: 0,
+      dockerReclaimedBytes: 0,
+    };
   }
   running = true;
   try {
@@ -55,22 +66,40 @@ export async function pruneOldData(): Promise<{
       )
       .catch(() => ({ rowCount: 0 }));
 
+    let dockerImagesDeleted = 0;
+    let dockerReclaimedBytes = 0;
+    if (config.autoPruneDocker) {
+      const d = await pruneDockerJunk({ unusedAge: config.autoPruneImageAge, includeBuildCache: true }).catch(
+        () => null
+      );
+      if (d) {
+        dockerImagesDeleted = d.imagesDeleted;
+        dockerReclaimedBytes = d.imagesReclaimedBytes + d.buildCacheReclaimedBytes;
+      }
+    }
+
     const counts = {
       auditEvents: auditRes.rowCount || 0,
       loginEvents: loginRes.rowCount || 0,
       webhookDeliveries: webhookRes.rowCount || 0,
       deployments: deployRes.rowCount || 0,
+      dockerImagesDeleted,
+      dockerReclaimedBytes,
     };
 
     if (
       counts.auditEvents > 0 ||
       counts.loginEvents > 0 ||
       counts.webhookDeliveries > 0 ||
-      counts.deployments > 0
+      counts.deployments > 0 ||
+      counts.dockerImagesDeleted > 0 ||
+      counts.dockerReclaimedBytes > 0
     ) {
+      const mb = (counts.dockerReclaimedBytes / (1024 * 1024)).toFixed(1);
       console.log(
         `[retention] pruned audit=${counts.auditEvents} logins=${counts.loginEvents} ` +
-          `webhooks=${counts.webhookDeliveries} deployments=${counts.deployments}`
+          `webhooks=${counts.webhookDeliveries} deployments=${counts.deployments} ` +
+          `dockerImages=${counts.dockerImagesDeleted} dockerReclaimed=${mb}MB`
       );
     }
 

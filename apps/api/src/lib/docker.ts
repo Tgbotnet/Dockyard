@@ -644,3 +644,69 @@ export async function removeContainerById(containerId: string): Promise<void> {
 export async function containerLogTailById(containerId: string, lines = 50): Promise<string> {
   return containerLogTail(containerId, lines);
 }
+
+export interface DockerPruneResult {
+  imagesDeleted: number;
+  imagesReclaimedBytes: number;
+  buildCacheReclaimedBytes: number;
+  networksDeleted: number;
+}
+
+/**
+ * Safely reclaim disk space used by junk Docker artifacts:
+ * - Dangling images (<none>:<none>)
+ * - Unused images not attached to any container older than `unusedAge` (default 24h)
+ * - BuildKit / Docker build cache
+ * - Unused networks
+ * Never deletes running containers, images in use by containers, or named volumes.
+ */
+export async function pruneDockerJunk(opts: { unusedAge?: string; includeBuildCache?: boolean } = {}): Promise<DockerPruneResult> {
+  let imagesDeleted = 0;
+  let imagesReclaimedBytes = 0;
+  let buildCacheReclaimedBytes = 0;
+  let networksDeleted = 0;
+
+  try {
+    const dangling = await docker.pruneImages({ filters: { dangling: { true: true } } });
+    imagesDeleted += (dangling?.ImagesDeleted || []).length;
+    imagesReclaimedBytes += Number(dangling?.SpaceReclaimed || 0);
+  } catch {
+    /* ignore */
+  }
+
+  try {
+    const age = opts.unusedAge || config.autoPruneImageAge || '24h';
+    const unusedFilters: Record<string, any> = { dangling: { false: true } };
+    if (age && age !== '0' && age !== '0s') {
+      unusedFilters.until = { [age]: true };
+    }
+    const unused = await docker.pruneImages({ filters: unusedFilters });
+    imagesDeleted += (unused?.ImagesDeleted || []).length;
+    imagesReclaimedBytes += Number(unused?.SpaceReclaimed || 0);
+  } catch {
+    /* ignore */
+  }
+
+  if (opts.includeBuildCache !== false) {
+    try {
+      const builder = await docker.pruneBuilder({ all: true } as any);
+      buildCacheReclaimedBytes += Number((builder as any)?.SpaceReclaimed || 0);
+    } catch {
+      /* ignore (older daemons may not support /build/prune) */
+    }
+  }
+
+  try {
+    const nets = await docker.pruneNetworks();
+    networksDeleted += (nets?.NetworksDeleted || []).length;
+  } catch {
+    /* ignore */
+  }
+
+  return {
+    imagesDeleted,
+    imagesReclaimedBytes,
+    buildCacheReclaimedBytes,
+    networksDeleted,
+  };
+}

@@ -90,4 +90,7 @@ export const config = {
     .map((s) => s.trim())
     .filter(Boolean),
   selectiveProxyInjectContainers: process.env.SELECTIVE_PROXY_INJECT_CONTAINERS !== 'false',
+  // Automatic Docker cleanup (runs hourly in worker & after builds).
+  autoPruneDocker: process.env.AUTO_PRUNE_DOCKER !== 'false',
+  autoPruneImageAge: (process.env.AUTO_PRUNE_IMAGE_AGE || '24h').trim() || '24h',
 };
