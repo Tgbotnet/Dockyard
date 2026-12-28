@@ -731,16 +731,20 @@ export async function performDeploy(
         : validEnvPort
           ? validEnvPort
           : detectPort(service, imagePort);
+    const hasPort = port !== null && port > 0;
+    const effectivePublicNetworking = Boolean(service.public_networking && hasPort);
+    const effectiveCheckType: 'http' | 'tcp' | 'none' = hasPort ? service.check_type : 'none';
 
-    // Keep deployment and service port in sync so UI, internalUrl, and Traefik always match.
-    await query('UPDATE deployments SET port = $2 WHERE id = $1', [deploymentId, port]).catch(() => {});
-    if (!service.port || service.port <= 0) {
+    // Keep deployment and service port in sync when a port exists.
+    // Never invent a fake port (e.g. 3000) for worker/bot services with no exposed port.
+    await query('UPDATE deployments SET port = $2 WHERE id = $1', [deploymentId, hasPort ? port : null]).catch(() => {});
+    if (hasPort && (!service.port || service.port <= 0)) {
       await query('UPDATE services SET port = $2, updated_at = now() WHERE id = $1', [service.id, port]).catch(() => {});
       service.port = port;
     }
 
     // Keep any custom Cloudflare domains synced for this service when CF API is configured.
-    if (service.public_networking && getEffectiveCloudflareIds().configured) {
+    if (effectivePublicNetworking && getEffectiveCloudflareIds().configured) {
       const cfDomains = await query<{ id: string; host: string; cf_synced: boolean; is_generated: boolean }>(
         `SELECT id, host, cf_synced, is_generated FROM domains
           WHERE service_id = $1 AND environment_id = $2 AND (cf_synced = true OR is_generated = false)`,
@@ -767,10 +771,10 @@ export async function performDeploy(
       'SELECT * FROM services WHERE project_id = $1 ORDER BY created_at ASC',
       [project.id]
     );
-    const ports = new Map<string, number>();
+    const ports = new Map<string, number | null>();
     for (const s of allServices) {
       if (s.id === service.id) {
-        ports.set(s.id, port);
+        ports.set(s.id, hasPort ? port : null);
       } else if (s.port && s.port > 0) {
         ports.set(s.id, s.port);
       } else {
@@ -781,9 +785,9 @@ export async function performDeploy(
     const hostPorts = new Map<string, number | null>();
     for (const s of allServices) hostPorts.set(s.id, s.host_port ?? null);
 
-    // Auto-generate a public domain the first time a public service deploys.
+    // Auto-generate a public domain only for public services that expose a port.
     const domainsByService = await getDomainsByService(environment.id);
-    if (service.public_networking && (domainsByService.get(service.id) || []).length === 0) {
+    if (effectivePublicNetworking && (domainsByService.get(service.id) || []).length === 0) {
       let host = generatedHost(service.name, environment.name);
       let clash = await queryOne('SELECT 1 FROM domains WHERE host = $1', [host]);
       for (let attempt = 0; clash && attempt < 5; attempt++) {
@@ -813,15 +817,19 @@ export async function performDeploy(
     }
 
     // Built-in env values.
-    // The routing/health-check port is the source of truth: a service variable
-    // called PORT must not move the app off the port the platform publishes and
-    // probes. Overriding it here is what makes the health gate and Traefik agree.
-    if (resolvedEnv.PORT && resolvedEnv.PORT !== String(port)) {
-      await log(
-        `Service variable PORT=${resolvedEnv.PORT} overridden with the service port ${port}`
-      );
+    // Only set PORT when the service actually has a port.
+    // When it does, the routing/health-check port is the source of truth so a
+    // service variable called PORT never drifts from Traefik and the health probe.
+    if (hasPort) {
+      if (resolvedEnv.PORT && resolvedEnv.PORT !== String(port)) {
+        await log(
+          `Service variable PORT=${resolvedEnv.PORT} overridden with the service port ${port}`
+        );
+      }
+      resolvedEnv.PORT = String(port);
+    } else {
+      delete resolvedEnv.PORT;
     }
-    resolvedEnv.PORT = String(port);
     resolvedEnv.RAILWAY_ENVIRONMENT = environment.name;
     resolvedEnv.RAILWAY_ENVIRONMENT_NAME = environment.name;
     resolvedEnv.RAILWAY_PROJECT_NAME = project.name;
@@ -833,12 +841,14 @@ export async function performDeploy(
       'SELECT docker_name, mount_path FROM volumes WHERE service_id = $1 AND environment_id = $2',
       [service.id, environment.id]
     );
-    const domains = domainsByService.get(service.id) || [];
+    const domains = effectivePublicNetworking ? domainsByService.get(service.id) || [] : [];
 
     await setStatus(deploymentId, 'deploying');
     await broadcast('deploying');
     await log(
-      `Deploying ${imageTag} — public networking ${service.public_networking ? 'on' : 'off'}, port ${port}`
+      hasPort
+        ? `Deploying ${imageTag} — public networking ${effectivePublicNetworking ? 'on' : 'off'}, port ${port}`
+        : `Deploying ${imageTag} — no port configured or exposed (worker/process mode, no HTTP routing or port health check)`
     );
     if (domains.length) await log(`Routes: ${domains.join(', ')}`);
 
@@ -868,9 +878,9 @@ export async function performDeploy(
           serviceName: normalizeName(service.name),
           image: imageTag,
           env: resolvedEnv,
-          port,
-          publicNetworking: service.public_networking,
-          checkType: service.check_type,
+          port: hasPort ? port : null,
+          publicNetworking: effectivePublicNetworking,
+          checkType: effectiveCheckType,
           healthcheckPath: service.healthcheck_path || '/',
           cpuLimit: service.cpu_limit ? Number(service.cpu_limit) : null,
           memoryLimitMb: service.memory_limit,

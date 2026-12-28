@@ -76,7 +76,7 @@ async function projectCanvas(projectId: string, environmentId?: string) {
           ? s.port
           : d?.port && d.port > 0
             ? Number(d.port)
-            : 3000;
+            : null;
       const {
         webhook_secret: ws,
         git_token_enc: gte,
@@ -92,7 +92,7 @@ async function projectCanvas(projectId: string, environmentId?: string) {
         latestDeployment: d || null,
         domains: svcDomains,
         port,
-        internalUrl: `http://${internalHostname(s.name)}:${port}`,
+        internalUrl: port ? `http://${internalHostname(s.name)}:${port}` : null,
         volumes: volumes.filter((v) => v.service_id === s.id),
       };
     }),

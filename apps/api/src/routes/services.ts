@@ -231,7 +231,7 @@ export async function serviceRoutes(app: FastifyInstance) {
         ? service.port
         : active?.port && active.port > 0
           ? Number(active.port)
-          : 3000;
+          : null;
     return {
       ...sanitizeService(service),
       environmentId: env.id,
@@ -242,7 +242,7 @@ export async function serviceRoutes(app: FastifyInstance) {
       volumes,
       deployments,
       port: internalPort,
-      internalUrl: `http://${internalHostname(service.name)}:${internalPort}`,
+      internalUrl: internalPort ? `http://${internalHostname(service.name)}:${internalPort}` : null,
       host: config.publicHost,
       proxyPort: config.publicProxyPort,
       activeDeployment: deployments.find((d: any) => d.status === 'active') || null,
@@ -358,13 +358,13 @@ export async function serviceRoutes(app: FastifyInstance) {
     const isPositionOnly = sets.every((s) => s.startsWith('pos_x') || s.startsWith('pos_y') || s.startsWith('updated_at'));
     if (updated && !isPositionOnly) {
       // Re-sync Cloudflare domains whenever the service port changes.
-      if (body.port !== undefined && updated.port !== service.port && getEffectiveCloudflareIds().configured) {
+      if (body.port !== undefined && updated.port !== service.port && updated.port && updated.port > 0 && getEffectiveCloudflareIds().configured) {
         const doms = await query<{ id: string; host: string }>(
           'SELECT id, host FROM domains WHERE service_id = $1 AND (cf_synced = true OR is_generated = false)',
           [id]
         ).catch(() => []);
         for (const d of doms) {
-          const sync = await syncCloudflareDomain(d.host, { servicePort: updated.port || 3000 });
+          const sync = await syncCloudflareDomain(d.host, { servicePort: updated.port });
           await query(
             `UPDATE domains
                 SET cf_synced = $2,

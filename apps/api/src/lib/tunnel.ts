@@ -155,8 +155,15 @@ async function startOrCreate(): Promise<'started' | 'already_running'> {
     ) {
       if (info.State?.Running && !info.State?.Paused) return 'already_running';
       if (info.State?.Paused) await existing.unpause().catch(() => {});
-      await existing.start();
-      return 'started';
+      try {
+        await existing.start();
+        return 'started';
+      } catch (startErr: any) {
+        const msg = String(startErr?.message || startErr);
+        // Docker snapshot/storage resets can leave a stopped container with a nil RWLayer.
+        // Fall through to remove & recreate it cleanly instead of failing forever.
+        console.warn(`[tunnel] failed to restart existing ${TUNNEL_CONTAINER} (${msg}) — recreating`);
+      }
     }
     await existing.remove({ force: true });
   } catch (err: any) {

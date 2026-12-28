@@ -61,7 +61,7 @@ export async function variableRoutes(app: FastifyInstance) {
     const all = await query<ServiceRow>('SELECT * FROM services WHERE project_id = $1 ORDER BY name ASC', [
       service.project_id,
     ]);
-    const ports = new Map<string, number>();
+    const ports = new Map<string, number | null>();
     for (const s of all) {
       ports.set(s.id, detectPort(s, s.port ? null : await detectImagePort(s.image || '')));
     }
@@ -69,8 +69,7 @@ export async function variableRoutes(app: FastifyInstance) {
     const specials: Record<string, Record<string, string>> = {};
     for (const s of all) {
       const d = domainsByService.get(s.id) || [];
-      specials[s.name] = {
-        PORT: String(ports.get(s.id) || 3000),
+      const sp: Record<string, string> = {
         RAILWAY_PRIVATE_DOMAIN: `${s.name}.railway.internal`,
         RAILWAY_PUBLIC_DOMAIN: d[0] || '',
         RAILWAY_ENVIRONMENT: env.name,
@@ -78,6 +77,9 @@ export async function variableRoutes(app: FastifyInstance) {
         RAILWAY_PROJECT_NAME: project?.name || '',
         RAILWAY_SERVICE_NAME: s.name,
       };
+      const svcPort = ports.get(s.id);
+      if (svcPort && svcPort > 0) sp.PORT = String(svcPort);
+      specials[s.name] = sp;
     }
     try {
       resolved = resolveVariables({ variables: vars, shared, serviceName: service.name, specials, lenient: true });

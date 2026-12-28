@@ -110,7 +110,7 @@ export async function getRawVariables(environmentId: string): Promise<{
   return { shared, services };
 }
 
-export function detectPort(service: ServiceRow, imagePort: number | null): number {
+export function detectPort(service: ServiceRow, imagePort: number | null): number | null {
   if (service.port && service.port > 0) return service.port;
   if (imagePort && imagePort > 0) return imagePort;
   if (service.check_type === 'tcp') {
@@ -120,7 +120,7 @@ export function detectPort(service: ServiceRow, imagePort: number | null): numbe
     if (baseImg.startsWith('mysql') || baseImg.startsWith('mariadb')) return 3306;
     if (baseImg.startsWith('mongo')) return 27017;
   }
-  return 3000;
+  return null;
 }
 
 export function buildSpecials(opts: {
@@ -128,22 +128,22 @@ export function buildSpecials(opts: {
   environments: EnvRow[];
   project: ProjectRow;
   domainsByService: Map<string, string[]>;
-  ports: Map<string, number>;
+  ports: Map<string, number | null>;
   hostPorts?: Map<string, number | null>;
 }): Record<string, Record<string, string>> {
   const envName = opts.environments[0]?.name || 'production';
   const out: Record<string, Record<string, string>> = {};
   for (const svc of opts.services) {
     const domains = opts.domainsByService.get(svc.id) || [];
-    const port = opts.ports.get(svc.id) || 3000;
+    const port = opts.ports.get(svc.id);
     const sp: Record<string, string> = {
-      PORT: String(port),
       RAILWAY_PRIVATE_DOMAIN: internalHostname(svc.name),
       RAILWAY_ENVIRONMENT: envName,
       RAILWAY_ENVIRONMENT_NAME: envName,
       RAILWAY_PROJECT_NAME: opts.project.name,
       RAILWAY_SERVICE_NAME: svc.name,
     };
+    if (port && port > 0) sp.PORT = String(port);
     if (domains.length > 0) sp.RAILWAY_PUBLIC_DOMAIN = domains[0];
     const hp = opts.hostPorts?.get(svc.id);
     if (hp) sp.RAILWAY_TCP_PROXY_PORT = String(hp);
@@ -159,7 +159,7 @@ export async function resolveServiceEnv(opts: {
   project: ProjectRow;
   services: ServiceRow[];
   domainsByService: Map<string, string[]>;
-  ports: Map<string, number>;
+  ports: Map<string, number | null>;
   hostPorts?: Map<string, number | null>;
   lenient?: boolean;
 }): Promise<Record<string, string>> {
@@ -186,9 +186,9 @@ export async function resolveServiceEnv(opts: {
 
 export async function getServicePorts(
   services: ServiceRow[],
-  detect: (svc: ServiceRow) => Promise<number>
-): Promise<Map<string, number>> {
-  const map = new Map<string, number>();
+  detect: (svc: ServiceRow) => Promise<number | null>
+): Promise<Map<string, number | null>> {
+  const map = new Map<string, number | null>();
   for (const s of services) map.set(s.id, await detect(s));
   return map;
 }

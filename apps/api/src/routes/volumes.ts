@@ -35,7 +35,7 @@ async function resolveServicePort(serviceId: string, environmentId?: string): Pr
         [serviceId, environmentId]
       )
     : null;
-  return dep?.port && dep.port > 0 ? Number(dep.port) : 3000;
+  return dep?.port && dep.port > 0 ? Number(dep.port) : null;
 }
 
 function isUnsupportedMediaType(err?: string | null): boolean {
