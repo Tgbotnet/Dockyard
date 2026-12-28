@@ -75,4 +75,19 @@ export const config = {
   // When moving to a brand-new server with an existing DATABASE_URL, set true to
   // automatically queue deploys for every service not yet running on this server.
   autoBootstrapDeploy: process.env.AUTO_BOOTSTRAP_DEPLOY === 'true',
+  // Optional selective HTTP/CONNECT proxy: ONLY destinations matching
+  // SELECTIVE_PROXY_HOSTS (defaults to official Telegram DC MTProto CIDRs) are
+  // forwarded through SELECTIVE_PROXY_UPSTREAM. All other traffic goes direct.
+  selectiveProxyUpstream: (process.env.SELECTIVE_PROXY_UPSTREAM || '').trim(),
+  selectiveProxyPort: Math.max(1, Math.min(65535, Number(process.env.SELECTIVE_PROXY_PORT || 3128) || 3128)),
+  selectiveProxyListenHost: (process.env.SELECTIVE_PROXY_LISTEN_HOST || '0.0.0.0').trim(),
+  selectiveProxyHosts: (process.env.SELECTIVE_PROXY_HOSTS || '')
+    .split(/[,\s]+/)
+    .map((s) => s.trim())
+    .filter(Boolean),
+  selectiveProxyDirectHosts: (process.env.SELECTIVE_PROXY_DIRECT_HOSTS || '')
+    .split(/[,\s]+/)
+    .map((s) => s.trim())
+    .filter(Boolean),
+  selectiveProxyInjectContainers: process.env.SELECTIVE_PROXY_INJECT_CONTAINERS !== 'false',
 };

@@ -21,7 +21,9 @@ import { edgeRoutes } from './routes/edges.js';
 import { healthRoutes } from './routes/health.js';
 import { detectRoutes } from './routes/detect.js';
 import { insightRoutes } from './routes/insights.js';
+import { proxyRoutes } from './routes/proxy.js';
 import { getTunnelStatus, startCloudflareTunnelWatchdog } from './lib/tunnel.js';
+import { getSelectiveProxyStatus, initSelectiveProxy } from './lib/selective-proxy.js';
 import { cancelDeployment } from './lib/deploy.js';
 import { recordAudit } from './lib/audit.js';
 
@@ -57,6 +59,7 @@ process.on('unhandledRejection', (err: any) => {
 async function main() {
   await initDb();
   startCloudflareTunnelWatchdog();
+  await initSelectiveProxy();
 
   await app.register(cors, {
     origin: true,
@@ -129,6 +132,8 @@ async function main() {
     } catch (err: any) {
       result.cloudflareTunnel = `error: ${err.message}`;
     }
+    const proxy = getSelectiveProxyStatus();
+    result.selectiveProxy = { enabled: proxy.enabled, configured: proxy.configured };
     return result;
   });
 
@@ -143,6 +148,7 @@ async function main() {
   await app.register(healthRoutes);
   await app.register(detectRoutes);
   await app.register(insightRoutes);
+  await app.register(proxyRoutes);
 
   // ---- deployments ----
   app.get('/api/deployments/:id', async (req, reply) => {

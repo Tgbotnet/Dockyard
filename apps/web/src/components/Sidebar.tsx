@@ -9,6 +9,7 @@ import {
   LogOut,
   Plus,
   Search,
+  Shield,
 } from 'lucide-react';
 import { timeAgo } from '../api';
 import { useAuth } from '../context/AuthContext';
@@ -28,8 +29,10 @@ export function MobileTopBar({
   right?: React.ReactNode;
 }) {
   const navigate = useNavigate();
+  const location = useLocation();
   const { user, logout } = useAuth();
   const initial = (user?.user || 'A').slice(0, 1).toUpperCase();
+  const onProxy = location.pathname === '/proxy';
 
   return (
     <header
@@ -47,6 +50,18 @@ export function MobileTopBar({
       </button>
       <div className="flex shrink-0 items-center gap-2">
         {right}
+        <button
+          onClick={() => navigate('/proxy')}
+          aria-label="Network proxy"
+          title="Network proxy"
+          className={`flex h-8 w-8 items-center justify-center rounded-full border transition ${
+            onProxy
+              ? 'border-white/50 bg-white/[0.16] text-white'
+              : 'border-white/15 bg-white/[0.08] text-ink-300 hover:text-white'
+          }`}
+        >
+          <Shield className="h-3.5 w-3.5" />
+        </button>
         <button
           onClick={() => void logout()}
           aria-label="Sign out"
@@ -85,6 +100,7 @@ export default function Sidebar({
     { label: 'Templates', path: '/templates', icon: LayoutGrid, active: location.pathname === '/templates' },
     { label: 'Activity', path: '/activity', icon: Activity, active: location.pathname === '/activity' },
     { label: 'Observability', path: '/observability', icon: Gauge, active: location.pathname === '/observability' },
+    { label: 'Network proxy', path: '/proxy', icon: Shield, active: location.pathname === '/proxy' },
     { label: 'Database health', path: '/health', icon: HeartPulse, active: location.pathname === '/health' },
   ];
 

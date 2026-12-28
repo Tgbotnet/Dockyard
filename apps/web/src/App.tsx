@@ -8,6 +8,7 @@ import HealthPage from './pages/Health';
 import ActivityPage from './pages/Activity';
 import ObservabilityPage from './pages/Observability';
 import TemplatesPage from './pages/Templates';
+import ProxyPage from './pages/Proxy';
 import CommandPalette from './components/CommandPalette';
 import Logo from './components/Logo';
 
@@ -62,6 +63,7 @@ export default function App() {
         <Route path="/activity" element={<ActivityPage />} />
         <Route path="/observability" element={<ObservabilityPage />} />
         <Route path="/templates" element={<TemplatesPage />} />
+        <Route path="/proxy" element={<ProxyPage />} />
         <Route path="/projects/:id" element={<ProjectPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

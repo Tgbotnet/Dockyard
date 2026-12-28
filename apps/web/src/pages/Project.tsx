@@ -15,6 +15,7 @@ import {
   ReactFlow,
   ReactFlowProvider,
   useEdgesState,
+  useNodesInitialized,
   useNodesState,
   useReactFlow,
 } from '@xyflow/react';
@@ -41,6 +42,7 @@ import {
   Search,
   Settings,
   Share2,
+  Shield,
   Sparkles,
   Square,
   Terminal,
@@ -229,6 +231,9 @@ function FlowEdge({ id, sourceX, sourceY, targetX, targetY, sourcePosition, targ
 const nodeTypes = { service: ServiceNode };
 const edgeTypes = { flow: FlowEdge };
 
+const AUTO_FIT_OPTIONS = { padding: 0.14, minZoom: 0.65, maxZoom: 1 } as const;
+const MANUAL_FIT_OPTIONS = { padding: 0.14, minZoom: 0.5, maxZoom: 1, duration: 250 } as const;
+
 function ProjectCanvasInner() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
@@ -271,7 +276,10 @@ function ProjectCanvasInner() {
 
   const [nodes, setNodes, onNodesChange] = useNodesState<Node<ServiceNodeData>>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<RFEdge>([]);
+  const nodesInitialized = useNodesInitialized();
   const fittedRef = useRef(false);
+  const canvasRef = useRef<CanvasData | null>(null);
+  canvasRef.current = canvas;
 
   const load = useCallback(async () => {
     if (!id) return;
@@ -335,8 +343,9 @@ function ProjectCanvasInner() {
 
   const handleQuickAction = useCallback(
     async (serviceId: string, action: 'logs' | 'redeploy' | 'stop' | 'terminal' | 'restart') => {
-      const svc = canvas?.services.find((s) => s.id === serviceId);
-      const currentEnv = canvas?.environment?.id;
+      const currentCanvas = canvasRef.current;
+      const svc = currentCanvas?.services.find((s) => s.id === serviceId);
+      const currentEnv = currentCanvas?.environment?.id;
       if (!svc || !currentEnv) return;
       if (action === 'logs') {
         setLogs({
@@ -391,10 +400,10 @@ function ProjectCanvasInner() {
         }
       }
     },
-    [canvas, load, toast]
+    [load, toast]
   );
 
-  // Sync nodes & edges while preserving drag positions and edge selection!
+  // Sync nodes & edges while preserving drag positions, measured bounds, and edge selection.
   useEffect(() => {
     if (!canvas) return;
     setNodes((prev) => {
@@ -408,6 +417,7 @@ function ProjectCanvasInner() {
           old?.position ||
           (svc.pos_x !== 0 || svc.pos_y !== 0 ? { x: svc.pos_x, y: svc.pos_y } : fallbackPos);
         return {
+          ...old,
           id: svc.id,
           type: 'service',
           position: pos,
@@ -440,12 +450,17 @@ function ProjectCanvasInner() {
         },
       }));
     });
+  }, [canvas, selectedServiceId, handleQuickAction, setNodes, setEdges]);
 
-    if (!fittedRef.current && canvas.services.length > 0) {
-      fittedRef.current = true;
-      setTimeout(() => rf.fitView({ padding: 0.28, maxZoom: 1 }), 80);
-    }
-  }, [canvas, selectedServiceId, handleQuickAction, rf, setNodes, setEdges]);
+  // Fit the viewport once after nodes are measured, keeping cards readable.
+  useEffect(() => {
+    if (fittedRef.current || !nodesInitialized || !canvas || canvas.services.length === 0) return;
+    fittedRef.current = true;
+    const rafId = window.requestAnimationFrame(() => {
+      void rf.fitView(AUTO_FIT_OPTIONS);
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [canvas, nodesInitialized, rf]);
 
   const autoLayout = useCallback(async () => {
     if (!canvas || canvas.services.length === 0) return;
@@ -496,7 +511,7 @@ function ProjectCanvasInner() {
         return u ? { ...n, position: { x: u.x, y: u.y } } : n;
       })
     );
-    setTimeout(() => rf.fitView({ padding: 0.25, maxZoom: 1, duration: 300 }), 40);
+    setTimeout(() => rf.fitView({ ...MANUAL_FIT_OPTIONS, duration: 300 }), 40);
     await Promise.all(
       updates.map((u) =>
         api(`/services/${u.id}`, { method: 'PATCH', body: { posX: u.x, posY: u.y } }).catch(() => {})
@@ -519,7 +534,7 @@ function ProjectCanvasInner() {
       const k = e.key.toLowerCase();
       if (k === 'f') {
         e.preventDefault();
-        rf.fitView({ padding: 0.25, maxZoom: 1, duration: 250 });
+        rf.fitView(MANUAL_FIT_OPTIONS);
       } else if (k === 'l') {
         e.preventDefault();
         void autoLayout();
@@ -886,6 +901,7 @@ function ProjectCanvasInner() {
                   { label: 'Templates', path: '/templates', icon: Sparkles },
                   { label: 'Activity', path: '/activity', icon: Activity },
                   { label: 'Observability', path: '/observability', icon: LayoutGrid },
+                  { label: 'Network proxy', path: '/proxy', icon: Shield },
                   { label: 'Database health', path: '/health', icon: HeartPulse },
                 ].map((m) => {
                   const Icon = m.icon;
@@ -951,7 +967,8 @@ function ProjectCanvasInner() {
             }}
             deleteKeyCode={['Backspace', 'Delete']}
             proOptions={{ hideAttribution: true }}
-            minZoom={0.25}
+            defaultViewport={{ x: 0, y: 0, zoom: 1 }}
+            minZoom={0.35}
             maxZoom={1.75}
           >
             {showMinimap && (
@@ -968,7 +985,7 @@ function ProjectCanvasInner() {
         {/* Floating left canvas toolbar */}
         <div className="glass absolute left-3 top-3 z-20 flex flex-col overflow-hidden rounded-[11px] sm:left-4 sm:top-4">
           {[
-            { icon: Maximize2, title: 'Fit view (F)', onClick: () => rf.fitView({ padding: 0.25, maxZoom: 1, duration: 250 }) },
+            { icon: Maximize2, title: 'Fit view (F)', onClick: () => rf.fitView(MANUAL_FIT_OPTIONS) },
             { icon: Plus, title: 'Zoom in', onClick: () => rf.zoomIn({ duration: 180 }) },
             { icon: Minus, title: 'Zoom out', onClick: () => rf.zoomOut({ duration: 180 }) },
             { icon: LayoutGrid, title: 'Auto-layout (L)', onClick: () => void autoLayout() },
@@ -1138,7 +1155,7 @@ function ProjectCanvasInner() {
               onClick={() => {
                 setSettingsOpen(false);
                 setSelectedServiceId(null);
-                rf.fitView({ padding: 0.25, maxZoom: 1, duration: 250 });
+                rf.fitView(MANUAL_FIT_OPTIONS);
               }}
               className={`dock-item flex flex-1 flex-col items-center gap-0.5 rounded-[19px] py-2 transition ${
                 !selectedServiceId && !settingsOpen
@@ -1262,7 +1279,7 @@ function ProjectCanvasInner() {
           setSelectedServiceId(null);
           setSettingsOpen(true);
         }}
-        onFitView={() => rf.fitView({ padding: 0.25, maxZoom: 1, duration: 250 })}
+        onFitView={() => rf.fitView(MANUAL_FIT_OPTIONS)}
         onAutoLayout={() => void autoLayout()}
         onDashboard={() => navigate('/')}
       />

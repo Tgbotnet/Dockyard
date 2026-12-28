@@ -14,6 +14,7 @@ import {
   RefreshCw,
   Search,
   Settings,
+  Shield,
   Sparkles,
   Square,
   Terminal,
@@ -359,6 +360,19 @@ export default function CommandPalette({
         run: () => {
           onClose();
           navigate('/observability');
+        },
+      },
+      {
+        id: 'nav-proxy',
+        group: 'Navigate',
+        label: 'Network proxy',
+        hint: 'Selective HTTP proxy & blocked sites',
+        icon: Shield,
+        iconClass: 'text-warn-300',
+        keywords: 'proxy http telegram mtproto blocked websites direct bypass bandwidth',
+        run: () => {
+          onClose();
+          navigate('/proxy');
         },
       },
       {

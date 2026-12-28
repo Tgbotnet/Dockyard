@@ -124,6 +124,12 @@ CREATE TABLE IF NOT EXISTS volumes_meta (
   id integer PRIMARY KEY DEFAULT 1
 );
 
+CREATE TABLE IF NOT EXISTS app_settings (
+  key text PRIMARY KEY,
+  value_enc text NOT NULL,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
 CREATE TABLE IF NOT EXISTS login_events (
   id bigserial PRIMARY KEY,
   username text NOT NULL,

@@ -1,6 +1,7 @@
 import Docker from 'dockerode';
 import { config } from '../config.js';
 import { internalHostname } from '@railclone/shared';
+import { DEFAULT_NO_PROXY, loadSelectiveProxySettings } from './selective-proxy.js';
 
 export const docker = new Docker({ socketPath: config.dockerSocket });
 
@@ -333,6 +334,69 @@ async function containerLogTail(containerId: string, lines = 30): Promise<string
   }
 }
 
+async function ensureSelectiveProxyOnNetwork(envNet: string): Promise<string | null> {
+  const { settings } = await loadSelectiveProxySettings();
+  if (!settings.enabled || !settings.upstreamUrl || !settings.injectContainers) return null;
+  const alias = 'dockyard-proxy';
+  try {
+    const containers = await docker.listContainers({
+      filters: { label: ['com.docker.compose.service=api'] },
+    });
+    const apiContainer =
+      containers.find((c) => Boolean(c.NetworkSettings?.Networks?.[config.traefikNetwork])) ||
+      containers[0];
+    if (!apiContainer) {
+      return `http://host.docker.internal:${config.selectiveProxyPort}`;
+    }
+
+    const net = docker.getNetwork(envNet);
+    const attached = apiContainer.NetworkSettings?.Networks?.[envNet];
+    if (attached) {
+      if (attached.Aliases?.includes(alias)) return `http://${alias}:${config.selectiveProxyPort}`;
+      if (attached.IPAddress) return `http://${attached.IPAddress}:${config.selectiveProxyPort}`;
+    }
+
+    try {
+      await net.connect({
+        Container: apiContainer.Id,
+        EndpointConfig: { Aliases: [alias] },
+      });
+      return `http://${alias}:${config.selectiveProxyPort}`;
+    } catch (err: any) {
+      if (err?.statusCode !== 403) {
+        console.warn(`[docker] could not attach proxy container to ${envNet}: ${err?.message || err}`);
+        return null;
+      }
+      const info = await docker.getContainer(apiContainer.Id).inspect();
+      const netInfo = info.NetworkSettings?.Networks?.[envNet];
+      if (netInfo?.Aliases?.includes(alias)) return `http://${alias}:${config.selectiveProxyPort}`;
+      return netInfo?.IPAddress ? `http://${netInfo.IPAddress}:${config.selectiveProxyPort}` : null;
+    }
+  } catch (err: any) {
+    console.warn(`[docker] selective proxy lookup failed: ${err?.message || err}`);
+    return null;
+  }
+}
+
+function applySelectiveProxyEnv(env: Record<string, string>, proxyUrl: string): Record<string, string> {
+  const next = { ...env };
+  const userSetProxy = Boolean(
+    next.HTTP_PROXY || next.http_proxy || next.HTTPS_PROXY || next.https_proxy || next.ALL_PROXY || next.all_proxy
+  );
+  if (!next.SELECTIVE_PROXY_URL) next.SELECTIVE_PROXY_URL = proxyUrl;
+  if (!userSetProxy) {
+    next.HTTP_PROXY = proxyUrl;
+    next.HTTPS_PROXY = proxyUrl;
+    next.http_proxy = proxyUrl;
+    next.https_proxy = proxyUrl;
+  }
+  if (!next.NO_PROXY && !next.no_proxy) {
+    next.NO_PROXY = DEFAULT_NO_PROXY;
+    next.no_proxy = DEFAULT_NO_PROXY;
+  }
+  return next;
+}
+
 /**
  * Create and start a container, wait until it is healthy, then return its handle info.
  * Throws (after removing the failed container) if the health gate fails.
@@ -347,6 +411,12 @@ export async function startContainer(
   await attachSelfToNetwork(envNet);
   await ensureNamedNetwork(config.traefikNetwork);
   for (const v of spec.volumes) await ensureVolume(v.dockerName);
+
+  const selectiveProxyUrl = await ensureSelectiveProxyOnNetwork(envNet);
+  const effectiveEnv = selectiveProxyUrl ? applySelectiveProxyEnv(spec.env, selectiveProxyUrl) : spec.env;
+  if (selectiveProxyUrl) {
+    void log(`Selective proxy enabled (${selectiveProxyUrl}) — only blocked hosts/CIDRs use upstream proxy`);
+  }
 
   const containerName = `railclone-${spec.serviceName}-${spec.deploymentId.slice(0, 8)}`;
   const aliases = [internalHostname(spec.serviceName), spec.serviceName];
@@ -363,7 +433,7 @@ export async function startContainer(
     labels['traefik.enable'] = 'false';
   }
 
-  const envArray = Object.entries(spec.env).map(([k, v]) => `${k}=${v}`);
+  const envArray = Object.entries(effectiveEnv).map(([k, v]) => `${k}=${v}`);
 
   // Remove any leftover container with the same name (e.g. retry after crash).
   try {
@@ -396,6 +466,9 @@ export async function startContainer(
     Binds: spec.volumes.map((v) => `${v.dockerName}:${v.mountPath}`),
     PortBindings: portBindings,
   };
+  if (selectiveProxyUrl?.includes('host.docker.internal')) {
+    hostConfig.ExtraHosts = ['host.docker.internal:host-gateway'];
+  }
   if (spec.memoryLimitMb && spec.memoryLimitMb > 0) {
     hostConfig.Memory = Math.floor(spec.memoryLimitMb * 1024 * 1024);
     hostConfig.MemorySwap = hostConfig.Memory;
