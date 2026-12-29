@@ -8,6 +8,7 @@ import { query, queryOne, pool } from '../db.js';
 import { decrypt } from './crypto.js';
 import { getEffectiveCloudflareIds, syncCloudflareDomain } from './cloudflare.js';
 import { getDockerDaemonId } from './reconcile.js';
+import { withDockerRepair } from './doctor.js';
 import {
   docker,
   startContainer,
@@ -659,10 +660,24 @@ export async function performDeploy(
         commit.message || null,
       ]);
 
+      const repairCtx = {
+        deploymentId,
+        serviceId: service.id,
+        serviceName: service.name,
+        environmentId: environment.id,
+        projectId: project.id,
+        log,
+        signal: opts.signal,
+      };
       const dockerSource = await detectRepoDockerSource(buildDir, service);
       if (dockerSource?.kind === 'dockerfile') {
+        const tagToBuild = imageTag!;
         await log(`Detected ${dockerSource.label} — building with Docker`);
-        await buildDockerfile(dockerSource.contextDir, imageTag, dockerSource.dockerfile, log);
+        await withDockerRepair(
+          `docker build (${service.name})`,
+          () => buildDockerfile(dockerSource.contextDir, tagToBuild, dockerSource.dockerfile, log),
+          repairCtx
+        );
       } else if (dockerSource?.kind === 'image') {
         const registryPassword = safeDecrypt(service.registry_password_enc);
         const auth: RegistryAuth | undefined =
@@ -676,10 +691,20 @@ export async function performDeploy(
         if (registryPassword) extraSecrets.push(registryPassword);
         await log(`Detected ${dockerSource.label} — pulling Docker image instead of building`);
         imageTag = dockerSource.image;
-        await pullImage(imageTag, log, auth);
+        await withDockerRepair(
+          `image pull (${imageTag})`,
+          () => pullImage(imageTag!, log, auth),
+          repairCtx
+        );
       } else {
+        const dirToBuild = buildDir!;
+        const tagToBuild = imageTag!;
         await log('No Dockerfile or Docker image detected — building with Nixpacks / zero-config builder');
-        await autoBuild(buildDir, imageTag, service, log, opts.signal);
+        await withDockerRepair(
+          `auto build (${service.name})`,
+          () => autoBuild(dirToBuild, tagToBuild, service, log, opts.signal),
+          repairCtx
+        );
       }
       await query('UPDATE deployments SET image_tag = $2 WHERE id = $1', [deploymentId, imageTag]);
     } else if (service.source_type === 'image' || !imageTag) {
@@ -702,7 +727,19 @@ export async function performDeploy(
             : undefined;
         if (registryPassword) extraSecrets.push(registryPassword);
         await log(`Pulling image ${imageTag}${auth ? ' (with registry credentials)' : ''} ...`);
-        await pullImage(imageTag, log, auth);
+        await withDockerRepair(
+          `image pull (${imageTag})`,
+          () => pullImage(imageTag!, log, auth),
+          {
+            deploymentId,
+            serviceId: service.id,
+            serviceName: service.name,
+            environmentId: environment.id,
+            projectId: project.id,
+            log,
+            signal: opts.signal,
+          }
+        );
       }
     } else {
       // rollback / skipBuild for a repo service: the previous image tag must exist locally
@@ -870,28 +907,41 @@ export async function performDeploy(
 
     let started: Awaited<ReturnType<typeof startContainer>>;
     try {
-      started = await startContainer(
+      started = await withDockerRepair(
+        `container start (${service.name})`,
+        () =>
+          startContainer(
+            {
+              projectId: project.id,
+              serviceId: service.id,
+              environmentId: environment.id,
+              deploymentId,
+              serviceName: normalizeName(service.name),
+              image: imageTag!,
+              env: resolvedEnv,
+              port: hasPort ? port : null,
+              publicNetworking: effectivePublicNetworking,
+              checkType: effectiveCheckType,
+              healthcheckPath: service.healthcheck_path || '/',
+              cpuLimit: service.cpu_limit ? Number(service.cpu_limit) : null,
+              memoryLimitMb: service.memory_limit,
+              volumes: volumes.map((v) => ({ dockerName: v.docker_name, mountPath: v.mount_path })),
+              domains,
+              cmdOverride: service.start_command?.trim() || null,
+              restartPolicy: (service as any).restart_policy || 'unless-stopped',
+            },
+            log,
+            90000
+          ),
         {
-          projectId: project.id,
-          serviceId: service.id,
-          environmentId: environment.id,
           deploymentId,
-          serviceName: normalizeName(service.name),
-          image: imageTag,
-          env: resolvedEnv,
-          port: hasPort ? port : null,
-          publicNetworking: effectivePublicNetworking,
-          checkType: effectiveCheckType,
-          healthcheckPath: service.healthcheck_path || '/',
-          cpuLimit: service.cpu_limit ? Number(service.cpu_limit) : null,
-          memoryLimitMb: service.memory_limit,
-          volumes: volumes.map((v) => ({ dockerName: v.docker_name, mountPath: v.mount_path })),
-          domains,
-          cmdOverride: service.start_command?.trim() || null,
-          restartPolicy: (service as any).restart_policy || 'unless-stopped',
-        },
-        log,
-        90000
+          serviceId: service.id,
+          serviceName: service.name,
+          environmentId: environment.id,
+          projectId: project.id,
+          log,
+          signal: opts.signal,
+        }
       );
     } catch (err) {
       // The new deployment failed after the old one was stopped. Put the old

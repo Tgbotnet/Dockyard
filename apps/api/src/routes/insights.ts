@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { query } from '../db.js';
 import { docker, getSystemDiskUsage, pruneDockerJunk } from '../lib/docker.js';
+import { getDoctorStatus, runDockerDoctor } from '../lib/doctor.js';
 import { computeContainerStats } from '../lib/metrics.js';
 import { recordAudit } from '../lib/audit.js';
 import { TEMPLATES } from './templates.js';
@@ -369,5 +370,15 @@ export async function insightRoutes(app: FastifyInstance) {
       buildLogsDeleted: logRes.length,
       metricsDeleted: metRes.length,
     };
+  });
+
+  // Docker Doctor mini repair agent status & recent repairs.
+  app.get('/api/system/doctor', async () => {
+    return getDoctorStatus();
+  });
+
+  // Trigger an immediate Docker Doctor scan + safe terminal/Docker-level repairs.
+  app.post('/api/system/doctor/run', async () => {
+    return runDockerDoctor('manual');
   });
 }

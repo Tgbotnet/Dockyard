@@ -93,4 +93,14 @@ export const config = {
   // Automatic Docker cleanup (runs hourly in worker & after builds).
   autoPruneDocker: process.env.AUTO_PRUNE_DOCKER !== 'false',
   autoPruneImageAge: (process.env.AUTO_PRUNE_IMAGE_AGE || '24h').trim() || '24h',
+  // Docker Doctor mini repair agent (auto-heals common Docker/containerd/disk errors).
+  dockerDoctorEnabled: process.env.DOCKER_DOCTOR_ENABLED !== 'false',
+  dockerDoctorIntervalMs: Math.max(
+    30_000,
+    Number(process.env.DOCKER_DOCTOR_INTERVAL_MS || 5 * 60 * 1000) || 5 * 60 * 1000
+  ),
+  dockerDoctorDiskMinFreePct: Math.max(
+    1,
+    Math.min(50, Number(process.env.DOCKER_DOCTOR_DISK_MIN_FREE_PCT || 15) || 15)
+  ),
 };

@@ -8,7 +8,7 @@ import { config } from './config.js';
 import { initDb, query, queryOne } from './db.js';
 import { docker, removeContainerById } from './lib/docker.js';
 import { reconcileDeployments, reconcileSingleDeployment } from './lib/reconcile.js';
-import { redis, newRedis, CHANNELS, publish } from './lib/redis.js';
+import { redis, newRedis, CHANNELS, publish, pingRedisWithTimeout } from './lib/redis.js';
 import { verifySessionToken } from './lib/crypto.js';
 import { authRoutes, PUBLIC_API_PATHS } from './routes/auth.js';
 import { projectRoutes } from './routes/projects.js';
@@ -122,7 +122,7 @@ async function main() {
       result.ok = false;
     }
     try {
-      result.redis = (await redis.ping()) === 'PONG' ? 'ok' : 'error';
+      result.redis = (await pingRedisWithTimeout(2500)) === 'PONG' ? 'ok' : 'error';
     } catch (err: any) {
       result.redis = `error: ${err.message}`;
       result.ok = false;

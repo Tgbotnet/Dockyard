@@ -2,7 +2,7 @@ import net from 'node:net';
 import type { FastifyInstance } from 'fastify';
 import { query, queryOne } from '../db.js';
 import { docker } from '../lib/docker.js';
-import { redis } from '../lib/redis.js';
+import { pingRedisWithTimeout, redis } from '../lib/redis.js';
 import { config } from '../config.js';
 import { recordAudit } from '../lib/audit.js';
 import { createDeployment } from '../lib/deploy.js';
@@ -83,7 +83,7 @@ export async function healthRoutes(app: FastifyInstance) {
     const rd: Record<string, any> = { status: 'error' };
     try {
       const t0 = Date.now();
-      const pong = await redis.ping();
+      const pong = await pingRedisWithTimeout(2500);
       rd.latencyMs = Date.now() - t0;
       rd.status = pong === 'PONG' ? 'ok' : 'error';
       const info = redisInfoMap(await redis.info());

@@ -6,6 +6,7 @@ import { performDeploy, createDeployment } from './lib/deploy.js';
 import { startMetricsCollector } from './lib/metrics.js';
 import { startDeploymentReconciler, getDockerDaemonId } from './lib/reconcile.js';
 import { startRetentionCleaner } from './lib/retention.js';
+import { startDockerDoctor } from './lib/doctor.js';
 
 console.log('[worker] starting, redis:', config.redisUrl, 'queue:', config.deployQueueName);
 
@@ -91,6 +92,7 @@ async function main() {
   startDeploymentReconciler(20_000);
   startMetricsCollector(30_000);
   startRetentionCleaner();
+  startDockerDoctor();
   void bootstrapMissingServices();
   if (config.autoBootstrapDeploy) {
     const timer = setInterval(() => {
