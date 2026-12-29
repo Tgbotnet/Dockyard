@@ -20,6 +20,7 @@ process.on('unhandledRejection', (err: any) => {
 const DEPLOY_TIMEOUT_MS = Number(process.env.DEPLOY_TIMEOUT_MS || 300000);
 // Simple per-(service, env) lock chain to serialize concurrent deploys of the same service.
 const serviceLocks = new Map<string, Promise<unknown>>();
+let bootstrapInFlight = false;
 
 async function withServiceLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
   const prev = serviceLocks.get(key) || Promise.resolve();
@@ -39,6 +40,8 @@ async function withServiceLock<T>(key: string, fn: () => Promise<T>): Promise<T>
 
 async function bootstrapMissingServices(): Promise<void> {
   if (!config.autoBootstrapDeploy) return;
+  if (bootstrapInFlight) return;
+  bootstrapInFlight = true;
   try {
     const localDaemonId = await getDockerDaemonId();
     const rows = await query<{
@@ -78,6 +81,8 @@ async function bootstrapMissingServices(): Promise<void> {
     if (queued > 0) console.log(`[worker] auto-bootstrap queued ${queued} service(s)`);
   } catch (err: any) {
     console.warn(`[worker] auto-bootstrap failed: ${err?.message || err}`);
+  } finally {
+    bootstrapInFlight = false;
   }
 }
 
@@ -87,6 +92,12 @@ async function main() {
   startMetricsCollector(30_000);
   startRetentionCleaner();
   void bootstrapMissingServices();
+  if (config.autoBootstrapDeploy) {
+    const timer = setInterval(() => {
+      void bootstrapMissingServices();
+    }, 30_000);
+    timer.unref?.();
+  }
 
   const worker = new Worker(
     config.deployQueueName,

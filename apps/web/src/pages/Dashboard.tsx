@@ -50,6 +50,7 @@ export default function Dashboard() {
     runningHere: number;
     onOtherServer: number;
     missingHere: number;
+    autoBootstrapDeploy: boolean;
     serverId: string | null;
   } | null>(null);
   const [restoring, setRestoring] = useState(false);
@@ -263,17 +264,20 @@ export default function Dashboard() {
                       : `${migration.missingHere} service${migration.missingHere === 1 ? '' : 's'} not running on this server`}
                   </div>
                   <p className="mt-0.5 text-[11.5px] text-ink-400">
-                    Moved servers? All projects, domains, variables, and encrypted credentials are saved in Postgres.
-                    Deploy everything here in one click.
+                    {migration.autoBootstrapDeploy
+                      ? 'Automatic restore is enabled; missing services are starting on this server.'
+                      : 'Moved servers? All projects, domains, variables, and encrypted credentials are saved in Postgres. Deploy everything here in one click.'}
                   </p>
                 </div>
-                <button
-                  disabled={restoring}
-                  onClick={() => void restoreAllOnServer()}
-                  className="btn-primary btn-sheen inline-flex h-9 shrink-0 items-center gap-1.5 rounded-[10px] px-3.5 text-[12px] font-semibold text-ink-950 disabled:opacity-45"
-                >
-                  {restoring ? 'Queueing…' : `Restore on this server (${migration.missingHere})`}
-                </button>
+                {!migration.autoBootstrapDeploy && (
+                  <button
+                    disabled={restoring}
+                    onClick={() => void restoreAllOnServer()}
+                    className="btn-primary btn-sheen inline-flex h-9 shrink-0 items-center gap-1.5 rounded-[10px] px-3.5 text-[12px] font-semibold text-ink-950 disabled:opacity-45"
+                  >
+                    {restoring ? 'Queueing…' : `Restore on this server (${migration.missingHere})`}
+                  </button>
+                )}
               </div>
             )}
 
