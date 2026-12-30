@@ -1,5 +1,6 @@
 import { query } from '../db.js';
-import { docker } from './docker.js';
+import { recordAudit } from './audit.js';
+import { docker, removeContainerById, stopContainerById } from './docker.js';
 import { publish, CHANNELS } from './redis.js';
 
 interface ActiveDeploymentRow {
@@ -136,8 +137,98 @@ export async function reconcileSingleDeployment(
   }
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const ORPHAN_GRACE_MS = 2 * 60 * 1000;
+
 /**
- * Reconcile all DB-"active" deployments with Docker.
+ * Stop and remove local managed containers whose deployment was stopped, removed,
+ * superseded, deleted, or moved to another Docker server sharing the same DB.
+ * Prevents duplicate/ghost Telegram bots when switching or redeploying across servers.
+ */
+async function reconcileSupersededLocalContainers(): Promise<void> {
+  const localDaemonId = await getDockerDaemonId();
+  const containers = await docker
+    .listContainers({ filters: { label: ['railclone.managed=true'] } })
+    .catch(() => []);
+
+  const candidates = containers.filter((c) => {
+    const labels = c.Labels || {};
+    if (labels['railclone.role'] === 'cloudflare-tunnel') return false;
+    const depId = labels['railclone.deployment_id'];
+    return Boolean(depId && UUID_RE.test(depId));
+  });
+  if (candidates.length === 0) return;
+
+  const depIds = Array.from(new Set(candidates.map((c) => c.Labels['railclone.deployment_id'])));
+  // If Postgres is unreachable, abort immediately so we never stop healthy containers.
+  const rows = await query<{
+    id: string;
+    status: string;
+    docker_id: string | null;
+    service_id: string | null;
+    environment_id: string | null;
+  }>(
+    `SELECT id::text AS id, status, docker_id, service_id::text AS service_id, environment_id::text AS environment_id
+       FROM deployments
+      WHERE id = ANY($1::uuid[])`,
+    [depIds]
+  );
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const now = Date.now();
+
+  for (const c of candidates) {
+    const labels = c.Labels || {};
+    const depId = labels['railclone.deployment_id'];
+    const serviceName = labels['railclone.service_name'] || (c.Names?.[0] || c.Id.slice(0, 12)).replace(/^\//, '');
+    const containerName = (c.Names?.[0] || c.Id.slice(0, 12)).replace(/^\//, '');
+    const createdMs = Number(c.Created || 0) * 1000;
+    const ageMs = createdMs > 0 ? now - createdMs : 0;
+    const row = byId.get(depId);
+
+    let reason: string | null = null;
+    if (!row) {
+      if (ageMs >= ORPHAN_GRACE_MS) {
+        reason = 'deployment deleted from database (likely deleted or replaced on another server)';
+      }
+    } else if (['stopped', 'removed', 'rolled_back', 'failed', 'crashed'].includes(row.status)) {
+      reason = `deployment is marked '${row.status}' in database`;
+    } else if (row.docker_id && localDaemonId && row.docker_id !== localDaemonId) {
+      reason = `deployment belongs to another Docker host (${row.docker_id.slice(0, 8)})`;
+    }
+
+    if (!reason) continue;
+    if (inFlight.has(depId)) continue;
+    inFlight.add(depId);
+    try {
+      console.log(`[reconcile] stopping ghost container ${containerName} (${serviceName}): ${reason}`);
+      await stopContainerById(c.Id);
+      await removeContainerById(c.Id);
+      await recordAudit({
+        actor: 'reconciler',
+        action: 'reconcile.stop_ghost',
+        targetType: 'service',
+        targetId: row?.service_id || labels['railclone.service_id'] || undefined,
+        targetName: serviceName,
+        projectId: labels['railclone.project_id'] || null,
+        environmentId: row?.environment_id || labels['railclone.environment_id'] || null,
+        detail: {
+          containerName,
+          containerId: c.Id.slice(0, 12),
+          deploymentId: depId,
+          reason,
+        },
+      }).catch(() => {});
+    } catch (err: any) {
+      console.warn(`[reconcile] failed to stop ghost container ${containerName}: ${err?.message || err}`);
+    } finally {
+      inFlight.delete(depId);
+    }
+  }
+}
+
+/**
+ * Reconcile all DB-"active" deployments with Docker, and stop any local ghost
+ * containers whose deployments were stopped/deleted/moved on another server.
  * Safe to run repeatedly; overlapping ticks are skipped.
  */
 export async function reconcileDeployments(allowAutoStart = true): Promise<void> {
@@ -156,6 +247,9 @@ export async function reconcileDeployments(allowAutoStart = true): Promise<void>
         console.warn(`[reconcile] failed for ${dep.service_name}: ${err?.message || err}`);
       });
     }
+    await reconcileSupersededLocalContainers().catch((err) => {
+      console.warn(`[reconcile] ghost container check failed: ${err?.message || err}`);
+    });
   } catch (err: any) {
     console.warn(`[reconcile] query failed: ${err?.message || err}`);
   } finally {

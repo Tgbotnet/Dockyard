@@ -72,11 +72,13 @@ const ORPHAN_MAX_AGE_MS = 15 * 60 * 1000; // 15 min for unmanaged created/exited
 const MANAGED_STOPPED_MAX_AGE_MS = 60 * 60 * 1000; // 1 h for stopped non-active railclone containers
 const TEMP_DIR_MAX_AGE_MS = 30 * 60 * 1000; // 30 min for stale nixpacks temp dirs
 const MIN_FREE_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB
+const NOOP_PRUNE_COOLDOWN_MS = 30 * 60 * 1000; // avoid repeated 0-byte prune audit spam
 
 let timer: NodeJS.Timeout | null = null;
 let initTimer: NodeJS.Timeout | null = null;
 let runInFlight: Promise<DoctorReport> | null = null;
 let lastReport: DoctorReport | null = null;
+let lastNoopPruneAtMs = 0;
 let repairChain: Promise<unknown> = Promise.resolve();
 
 function sleep(ms: number) {
@@ -612,7 +614,7 @@ export async function runDockerDoctor(
     let tempDirsRemoved = 0;
     let reclaimedBytes = 0;
 
-    // 1. Check disk usage and prune automatically if low.
+    // 1. Check disk usage and prune automatically if low (with cooldown after 0-byte prunes).
     const disk = await checkDiskSpace();
     const lowDisks = disk.filter((d) => d.low);
     if (lowDisks.length > 0) {
@@ -624,27 +626,37 @@ export async function runDockerDoctor(
           suggestion: 'Review unused images, volumes, or host storage',
         });
       }
-      try {
-        const pruned = await withRepairLock(() =>
-          pruneDockerJunk({ unusedAge: '12h', includeBuildCache: true })
-        );
-        const bytes = pruned.imagesReclaimedBytes + pruned.buildCacheReclaimedBytes;
-        reclaimedBytes += bytes;
-        actionsTaken.push({
-          kind: 'disk_pressure_prune',
-          target: lowDisks.map((d) => d.path).join(', '),
-          detail: `Low disk detected — pruned ${pruned.imagesDeleted} image(s), ${pruned.networksDeleted} network(s), reclaimed ${formatMb(bytes)}`,
-          ok: true,
-          reclaimedBytes: bytes,
-          at: nowIso(),
-        });
-      } catch (err: any) {
-        actionsTaken.push({
-          kind: 'disk_pressure_prune',
-          detail: `Low disk prune failed: ${err?.message || err}`,
-          ok: false,
-          at: nowIso(),
-        });
+      const cooldownActive =
+        trigger !== 'manual' && Date.now() - lastNoopPruneAtMs < NOOP_PRUNE_COOLDOWN_MS;
+      if (!cooldownActive) {
+        try {
+          const pruned = await withRepairLock(() =>
+            pruneDockerJunk({ unusedAge: '12h', includeBuildCache: true })
+          );
+          const bytes = pruned.imagesReclaimedBytes + pruned.buildCacheReclaimedBytes;
+          reclaimedBytes += bytes;
+          const didClean = pruned.imagesDeleted > 0 || pruned.networksDeleted > 0 || bytes > 0;
+          if (didClean) {
+            lastNoopPruneAtMs = 0;
+            actionsTaken.push({
+              kind: 'disk_pressure_prune',
+              target: lowDisks.map((d) => d.path).join(', '),
+              detail: `Low disk detected — pruned ${pruned.imagesDeleted} image(s), ${pruned.networksDeleted} network(s), reclaimed ${formatMb(bytes)}`,
+              ok: true,
+              reclaimedBytes: bytes,
+              at: nowIso(),
+            });
+          } else {
+            lastNoopPruneAtMs = Date.now();
+          }
+        } catch (err: any) {
+          actionsTaken.push({
+            kind: 'disk_pressure_prune',
+            detail: `Low disk prune failed: ${err?.message || err}`,
+            ok: false,
+            at: nowIso(),
+          });
+        }
       }
     }
 
