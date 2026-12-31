@@ -50,6 +50,31 @@ function suggestName(sourceType: 'repo' | 'image', value: string): string {
     .slice(0, 32);
 }
 
+function detectDockerImageHint(raw: string): string | null {
+  const s = raw.trim();
+  if (!s) return null;
+  const ghPkg = s.match(
+    /^https?:\/\/github\.com\/([^/\s]+)\/[^/\s]+\/pkgs\/container\/([^/?#\s]+)/i
+  );
+  if (ghPkg) return `ghcr.io/${ghPkg[1].toLowerCase()}/${decodeURIComponent(ghPkg[2]).toLowerCase()}:latest`;
+  const ghOrgPkg = s.match(
+    /^https?:\/\/github\.com\/(?:orgs|users)\/([^/\s]+)\/packages\/container\/package\/([^/?#\s]+)/i
+  );
+  if (ghOrgPkg) return `ghcr.io/${ghOrgPkg[1].toLowerCase()}/${decodeURIComponent(ghOrgPkg[2]).toLowerCase()}:latest`;
+  const httpReg = s.match(
+    /^https?:\/\/((?:ghcr\.io|docker\.io|index\.docker\.io|quay\.io|gcr\.io|public\.ecr\.aws)\/[^\s?#]+)/i
+  );
+  if (httpReg) return httpReg[1].replace(/\/+$/, '');
+  if (
+    !/^https?:\/\//i.test(s) &&
+    !/^git@/i.test(s) &&
+    /^(?:ghcr\.io|docker\.io|quay\.io|gcr\.io|public\.ecr\.aws)\/[^\s]+$/i.test(s)
+  ) {
+    return s;
+  }
+  return null;
+}
+
 export default function NewServiceModal({
   open,
   onClose,
@@ -94,9 +119,11 @@ export default function NewServiceModal({
   const [detecting, setDetecting] = useState(false);
   const [detected, setDetected] = useState<DetectResult | null>(null);
   const [detectErr, setDetectErr] = useState('');
+  const [suggestedImage, setSuggestedImage] = useState<{ image: string; port: number | null; reason: string } | null>(null);
   const [switchedNotice, setSwitchedNotice] = useState('');
-  const lastAutoDetectRef = useRef('');
-  const [busy, setBusy] = useState(false);
+  const detectReqIdRef = useRef(0);
+  const [busyMode, setBusyMode] = useState<'deploy' | 'create' | null>(null);
+  const busy = busyMode !== null;
   const [tplBusy, setTplBusy] = useState<string | null>(null);
   const [err, setErr] = useState('');
   // Remember a created service ID if env save or deploy fails so retry won't duplicate it.
@@ -104,6 +131,7 @@ export default function NewServiceModal({
 
   useEffect(() => {
     if (!open) return;
+    detectReqIdRef.current++;
     setSourceType(initialSource);
     setName('');
     setNameTouched(false);
@@ -126,10 +154,12 @@ export default function NewServiceModal({
     setRegistryUsername('');
     setRegistryPassword('');
     setEnvRaw('');
+    setDetecting(false);
     setDetected(null);
     setDetectErr('');
+    setSuggestedImage(null);
     setSwitchedNotice('');
-    lastAutoDetectRef.current = '';
+    setBusyMode(null);
     setErr('');
     setCreatedService(null);
   }, [open, initialSource]);
@@ -151,13 +181,33 @@ export default function NewServiceModal({
 
   if (!open) return null;
 
-  async function detect(overrideRepoUrl?: string) {
+  const directImageHint = sourceType === 'repo' ? detectDockerImageHint(repoUrl) : null;
+
+  function applySuggestedImage(targetImage: string, targetPort?: number | null) {
+    detectReqIdRef.current++;
+    setDetecting(false);
+    setSourceType('image');
+    setImage(targetImage);
+    setDockerfilePath('');
+    setBuildCommand('');
+    if (targetPort && !port.trim()) {
+      setPort(String(targetPort));
+      setPortDraft(String(targetPort));
+    }
+    if (!nameTouched) setName(suggestName('image', targetImage));
+    setSuggestedImage(null);
+    setSwitchedNotice(`Switched to Docker Image "${targetImage}". Review options below before deploying.`);
+  }
+
+  async function detect() {
     if (sourceType === 'template') return;
-    const effectiveRepoUrl = (overrideRepoUrl ?? repoUrl).trim();
+    const effectiveRepoUrl = repoUrl.trim();
     if (sourceType === 'repo' && !effectiveRepoUrl) return;
     if (sourceType === 'image' && !image.trim()) return;
+    const reqId = ++detectReqIdRef.current;
     setDetectErr('');
     setSwitchedNotice('');
+    setSuggestedImage(null);
     setDetecting(true);
     try {
       const r = await api<DetectResult>('/detect', {
@@ -173,48 +223,30 @@ export default function NewServiceModal({
               }
             : { sourceType: 'image', image: image.trim() },
       });
+      if (reqId !== detectReqIdRef.current) return;
       setDetected(r);
       if (sourceType === 'repo' && r.kind === 'image' && r.image) {
-        setSourceType('image');
-        setImage(r.image);
-        setDockerfilePath('');
-        setBuildCommand('');
-        if (r.port) {
-          setPort(String(r.port));
-          setPortDraft(String(r.port));
-        }
-        if (!nameTouched) setName(suggestName('image', r.image));
-        setSwitchedNotice(
-          `Detected Docker image "${r.image}" — switched to Docker Image deployment.`
-        );
+        setSuggestedImage({
+          image: r.image,
+          port: r.port,
+          reason: r.notes[0] || `Found Docker image reference "${r.image}".`,
+        });
         return;
       }
       if (r.branch) setBranch(r.branch);
       if (r.dockerfile && !dockerfilePath.trim()) setDockerfilePath(r.dockerfile);
       if (r.buildCommand && !buildCommand.trim()) setBuildCommand(r.buildCommand);
       if (r.startCommand && !startCommand.trim()) setStartCommand(r.startCommand);
-      if (r.port && !port.trim()) {
+      if (r.port && !port.trim() && !portDraft.trim()) {
         setPort(String(r.port));
         setPortDraft(String(r.port));
       }
     } catch (e: any) {
+      if (reqId !== detectReqIdRef.current) return;
       setDetectErr(e.message || 'Detection failed');
     } finally {
-      setDetecting(false);
+      if (reqId === detectReqIdRef.current) setDetecting(false);
     }
-  }
-
-  function maybeAutoDetectRepo(raw: string) {
-    const clean = raw.trim();
-    if (!clean || sourceType !== 'repo' || detecting) return;
-    if (lastAutoDetectRef.current === clean) return;
-    const looksLikeUrlOrImage =
-      /^https?:\/\/[^\s]+/i.test(clean) ||
-      /^git@[a-zA-Z0-9._-]+:[^\s]+/.test(clean) ||
-      /^(?:ghcr\.io|docker\.io|quay\.io|gcr\.io|public\.ecr\.aws)\/[^\s]+$/i.test(clean);
-    if (!looksLikeUrlOrImage) return;
-    lastAutoDetectRef.current = clean;
-    void detect(clean);
   }
 
   async function deployTemplate(tpl: TemplateInfo) {
@@ -237,8 +269,7 @@ export default function NewServiceModal({
     }
   }
 
-  async function submit(e: FormEvent) {
-    e.preventDefault();
+  async function submitService(deployNow: boolean) {
     if (sourceType === 'template') return;
     setErr('');
     if (sourceType === 'repo' && !repoUrl.trim()) {
@@ -249,15 +280,17 @@ export default function NewServiceModal({
       setErr('Enter a Docker image reference');
       return;
     }
-    if (port.trim()) {
-      const p = Number(port);
+    const effectivePortRaw = portDraft.trim() || port.trim();
+    if (effectivePortRaw) {
+      const p = Number(effectivePortRaw);
       if (!Number.isInteger(p) || p < 1 || p > 65535) {
         setErr('Port must be a number between 1 and 65535');
         return;
       }
+      if (port !== String(p)) setPort(String(p));
     }
 
-    setBusy(true);
+    setBusyMode(deployNow ? 'deploy' : 'create');
     try {
       const svc =
         createdService ||
@@ -272,7 +305,7 @@ export default function NewServiceModal({
             image: sourceType === 'image' ? image.trim() : undefined,
             buildCommand: buildCommand.trim() || undefined,
             startCommand: startCommand.trim() || undefined,
-            port: port.trim() ? Number(port) : undefined,
+            port: effectivePortRaw ? Number(effectivePortRaw) : undefined,
             healthcheckPath: healthcheckPath.trim() || '/',
             publicNetworking,
             autoDeploy,
@@ -294,17 +327,26 @@ export default function NewServiceModal({
         });
       }
 
-      const dep = await api<{ id: string }>(`/services/${svc.id}/deploy`, {
-        method: 'POST',
-        body: { environmentId },
-      });
-      onCreated(svc, dep.id);
+      if (deployNow) {
+        const dep = await api<{ id: string }>(`/services/${svc.id}/deploy`, {
+          method: 'POST',
+          body: { environmentId },
+        });
+        onCreated(svc, dep.id);
+      } else {
+        onCreated(svc);
+      }
       onClose();
     } catch (e: any) {
       setErr(e.message || 'Failed to create or deploy service');
     } finally {
-      setBusy(false);
+      setBusyMode(null);
     }
+  }
+
+  function submit(e: FormEvent) {
+    e.preventDefault();
+    void submitService(true);
   }
 
   return (
@@ -317,27 +359,29 @@ export default function NewServiceModal({
         aria-modal="true"
         aria-label="New service"
         onClick={(e) => e.stopPropagation()}
-        className="animate-pop-in flex max-h-[92dvh] w-full max-w-[600px] flex-col overflow-hidden rounded-[16px] border border-ink-700 bg-ink-850 shadow-[0_28px_80px_rgba(0,0,0,0.72)]"
+        className="animate-pop-in glass flex max-h-[92dvh] w-full max-w-[620px] flex-col overflow-hidden rounded-[20px]"
       >
-        <div className="flex items-center justify-between border-b border-ink-700 px-5 py-3.5">
+        <div className="flex items-center justify-between border-b border-white/[0.08] px-5 py-4">
           <div>
-            <h2 className="font-display text-[16px] font-semibold text-ink-100">Add a service</h2>
-            <p className="text-[11.5px] text-ink-500">
-              Deploy from Git, a Docker image, or a one-click template
+            <h2 className="font-display text-[18px] font-semibold tracking-[-0.025em] text-white">
+              Add a service
+            </h2>
+            <p className="mt-0.5 text-[12px] text-ink-400">
+              Configure your options first, then create or deploy when ready
             </p>
           </div>
           <button
             onClick={onClose}
             aria-label="Close"
-            className="flex h-8 w-8 items-center justify-center rounded-[8px] text-ink-400 hover:bg-ink-800 hover:text-ink-100"
+            className="flex h-8 w-8 items-center justify-center rounded-[9px] text-ink-400 transition hover:bg-white/[0.08] hover:text-white"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
         {/* Source tabs */}
-        <div className="border-b border-ink-700 bg-ink-900/60 px-5 py-2.5">
-          <div className="grid grid-cols-3 gap-1.5 rounded-[10px] border border-ink-700 bg-ink-950 p-1 text-[12px]">
+        <div className="border-b border-white/[0.08] bg-ink-950/45 px-5 py-2.5">
+          <div className="grid grid-cols-3 gap-1.5 rounded-[12px] border border-white/[0.08] bg-ink-950/90 p-1 text-[12px]">
             {[
               { id: 'repo' as const, label: 'Git Repo', icon: GitBranch },
               { id: 'image' as const, label: 'Docker Image', icon: Box },
@@ -349,16 +393,19 @@ export default function NewServiceModal({
                   key={tab.id}
                   type="button"
                   onClick={() => {
+                    detectReqIdRef.current++;
+                    setDetecting(false);
                     setSourceType(tab.id);
                     setDetected(null);
                     setDetectErr('');
+                    setSuggestedImage(null);
                     setSwitchedNotice('');
                     setErr('');
                   }}
-                  className={`flex h-8 items-center justify-center gap-1.5 rounded-[7px] font-medium transition ${
+                  className={`flex h-8 items-center justify-center gap-1.5 rounded-[8px] font-medium transition-all duration-200 ${
                     sourceType === tab.id
-                      ? 'bg-ink-100 text-ink-950 font-semibold shadow'
-                      : 'text-ink-400 hover:text-ink-100'
+                      ? 'bg-white text-ink-950 font-semibold shadow-[0_2px_10px_rgba(255,255,255,0.2)]'
+                      : 'text-ink-400 hover:bg-white/[0.04] hover:text-white'
                   }`}
                 >
                   <Icon className="h-3.5 w-3.5" /> {tab.label}
@@ -376,11 +423,11 @@ export default function NewServiceModal({
                   key={t.id}
                   disabled={tplBusy !== null}
                   onClick={() => void deployTemplate(t)}
-                  className="group flex flex-col rounded-[12px] border border-ink-700 bg-ink-900/70 p-3.5 text-left transition hover:border-brand-400/50 hover:bg-ink-800 disabled:opacity-50"
+                  className="group flex flex-col rounded-[14px] border border-white/[0.09] bg-ink-900/70 p-3.5 text-left transition hover:border-white/25 hover:bg-ink-800/80 disabled:opacity-50"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
-                      <span className="flex h-8 w-8 items-center justify-center rounded-[8px] border border-ink-700 bg-ink-850 text-brand-300">
+                      <span className="flex h-8 w-8 items-center justify-center rounded-[9px] border border-white/10 bg-ink-850 text-white">
                         {t.category === 'database' ? (
                           <Database className="h-4 w-4" />
                         ) : t.publicNetworking ? (
@@ -390,12 +437,12 @@ export default function NewServiceModal({
                         )}
                       </span>
                       <div>
-                        <div className="text-[13px] font-semibold text-ink-100">{t.label}</div>
+                        <div className="font-display text-[13.5px] font-semibold text-white">{t.label}</div>
                         <div className="font-mono text-[10px] text-ink-500">:{t.port}</div>
                       </div>
                     </div>
                     {tplBusy === t.id && (
-                      <Loader2 className="h-4 w-4 animate-spin text-brand-300" />
+                      <Loader2 className="h-4 w-4 animate-spin text-white" />
                     )}
                   </div>
                   <p className="mt-2 line-clamp-2 text-[11.5px] leading-relaxed text-ink-400">
@@ -405,7 +452,17 @@ export default function NewServiceModal({
               ))}
             </div>
           ) : (
-            <form id="new-svc-form" onSubmit={submit} className="space-y-4">
+            <form
+              id="new-svc-form"
+              onSubmit={submit}
+              onKeyDown={(e) => {
+                // Prevent accidental Enter / mobile "Go" key from deploying before the user fills other options.
+                if (e.key === 'Enter' && (e.target as HTMLElement)?.tagName === 'INPUT') {
+                  e.preventDefault();
+                }
+              }}
+              className="space-y-4"
+            >
               {sourceType === 'repo' ? (
                 <>
                   <div>
@@ -415,17 +472,27 @@ export default function NewServiceModal({
                     <input
                       autoFocus
                       value={repoUrl}
-                      onChange={(e) => setRepoUrl(e.target.value)}
-                      onBlur={(e) => maybeAutoDetectRepo(e.target.value)}
-                      onPaste={(e) => {
-                        const pasted = e.clipboardData.getData('text');
-                        if (pasted) {
-                          setTimeout(() => maybeAutoDetectRepo(pasted), 30);
-                        }
+                      onChange={(e) => {
+                        setRepoUrl(e.target.value);
+                        setSuggestedImage(null);
                       }}
                       placeholder="https://github.com/org/repo"
-                      className="h-10 w-full rounded-[10px] border border-ink-700 bg-ink-900 px-3 text-[13px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+                      className="h-10 w-full rounded-[11px] border border-white/12 bg-ink-950/70 px-3 text-[13px] text-ink-100 placeholder-ink-500 transition focus:border-white/50"
                     />
+                    {directImageHint && (
+                      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-info-400/25 bg-info-950/50 px-3 py-2 text-[11.5px] text-info-200">
+                        <span className="min-w-0 truncate">
+                          Looks like a Docker image: <code className="font-mono text-white">{directImageHint}</code>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => applySuggestedImage(directImageHint)}
+                          className="shrink-0 rounded-[7px] border border-info-300/35 bg-info-950 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-info-400/20"
+                        >
+                          Use Docker Image tab
+                        </button>
+                      </div>
+                    )}
                   </div>
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <div>
@@ -809,7 +876,7 @@ export default function NewServiceModal({
                         onChange={(e) => setAutoDeploy(e.target.checked)}
                         className="h-3.5 w-3.5 accent-brand-500"
                       />
-                      Auto-deploy on push
+                      Auto-deploy on Git push (webhook)
                     </label>
                   )}
                 </div>
@@ -824,7 +891,7 @@ export default function NewServiceModal({
                   onChange={(e) => setEnvRaw(e.target.value)}
                   rows={3}
                   placeholder={'NODE_ENV=production\nDATABASE_URL=${{postgres.DATABASE_URL}}'}
-                  className="w-full rounded-[10px] border border-ink-700 bg-ink-900 p-3 font-mono text-[12px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+                  className="w-full rounded-[11px] border border-white/12 bg-ink-950/70 p-3 font-mono text-[12px] text-ink-100 placeholder-ink-500 transition focus:border-white/50"
                 />
               </div>
             </form>
@@ -846,13 +913,22 @@ export default function NewServiceModal({
         </div>
 
         {sourceType !== 'template' && (
-          <div className="flex items-center justify-end gap-2 border-t border-ink-700 bg-ink-900/60 px-5 py-3">
+          <div className="flex flex-wrap items-center justify-end gap-2 border-t border-white/[0.08] bg-ink-950/55 px-5 py-3.5">
             <button
               type="button"
               onClick={onClose}
-              className="h-9 rounded-[10px] border border-ink-700 bg-ink-800 px-3.5 text-[12.5px] font-medium text-ink-200 hover:bg-ink-750"
+              className="h-9 rounded-[10px] border border-white/12 bg-ink-800/80 px-3.5 text-[12.5px] font-medium text-ink-200 transition hover:bg-ink-750"
             >
               Cancel
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void submitService(false)}
+              className="inline-flex h-9 items-center gap-1.5 rounded-[10px] border border-white/18 bg-white/[0.06] px-3.5 text-[12.5px] font-medium text-white transition hover:bg-white/[0.12] disabled:opacity-45"
+            >
+              {busyMode === 'create' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              {createdService ? 'Save only' : 'Create only'}
             </button>
             <button
               type="submit"
@@ -860,7 +936,7 @@ export default function NewServiceModal({
               disabled={busy}
               className="btn-primary btn-sheen inline-flex h-9 items-center gap-2 rounded-[10px] px-4 text-[12.5px] font-semibold text-ink-950 disabled:opacity-45"
             >
-              {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              {busyMode === 'deploy' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
               {createdService ? 'Retry deploy' : 'Create & deploy'}
             </button>
           </div>

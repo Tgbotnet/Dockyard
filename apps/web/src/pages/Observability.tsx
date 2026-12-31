@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Box,
   Cpu,
@@ -10,11 +10,13 @@ import {
   Network,
   RefreshCw,
   Search,
+  ShieldCheck,
   Trash2,
 } from 'lucide-react';
 import { api, formatBytes, statusStyle, timeAgo } from '../api';
 import { useVisibilityPolling } from '../hooks/useVisibilityPolling';
 import Sidebar, { MobileTopBar } from '../components/Sidebar';
+import DoctorPanel from '../components/DoctorPanel';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { useToast } from '../components/Toast';
 
@@ -65,10 +67,18 @@ interface SystemInfo {
   database: { bytes: number; buildLogRows: number; metricsRows: number };
 }
 
+type ObsTab = 'services' | 'doctor' | 'system' | 'usage';
+
 export default function ObservabilityPage() {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const toast = useToast();
-  const [tab, setTab] = useState<'services' | 'system' | 'usage'>('services');
+  const initialTab = (() => {
+    const t = searchParams.get('tab');
+    return t === 'doctor' || t === 'system' || t === 'usage' ? t : 'services';
+  })();
+  const [tab, setTab] = useState<ObsTab>(initialTab);
+  const [doctorWarnings, setDoctorWarnings] = useState<number>(0);
   const [data, setData] = useState<ObsData | null>(null);
   const [usage, setUsage] = useState<UsageData | null>(null);
   const [sysInfo, setSysInfo] = useState<SystemInfo | null>(null);
@@ -77,6 +87,20 @@ export default function ObservabilityPage() {
   const [pruneOpen, setPruneOpen] = useState(false);
   const [pruning, setPruning] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+
+  const selectTab = (next: ObsTab) => {
+    setTab(next);
+    const params = new URLSearchParams(searchParams);
+    if (next === 'services') params.delete('tab');
+    else params.set('tab', next);
+    setSearchParams(params, { replace: true });
+  };
+
+  useEffect(() => {
+    const t = searchParams.get('tab');
+    if (t === 'doctor' || t === 'system' || t === 'usage') setTab(t);
+    else if (!t) setTab('services');
+  }, [searchParams]);
 
   const load = useCallback(async () => {
     try {
@@ -102,9 +126,12 @@ export default function ObservabilityPage() {
   useEffect(() => {
     void load();
     void loadSystem();
+    api<{ warnings?: unknown[] }>('/system/doctor')
+      .then((res) => setDoctorWarnings(res.warnings?.length || 0))
+      .catch(() => {});
   }, [load, loadSystem]);
 
-  useVisibilityPolling(load, 5000, tab !== 'system');
+  useVisibilityPolling(load, 5000, tab === 'services' || tab === 'usage');
 
   const rows = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -216,24 +243,33 @@ export default function ObservabilityPage() {
             </div>
 
             {/* Tabs */}
-            <div className="mt-6 flex gap-6 border-b border-ink-700">
+            <div className="mt-6 flex gap-6 overflow-x-auto whitespace-nowrap border-b border-white/[0.08]">
               {[
                 { id: 'services' as const, label: 'Live Services' },
+                { id: 'doctor' as const, label: 'Dockyard Doctor', badge: doctorWarnings },
                 { id: 'system' as const, label: 'System & Storage' },
                 { id: 'usage' as const, label: 'Workspace Usage' },
               ].map((t) => (
                 <button
                   key={t.id}
                   data-active={tab === t.id}
-                  onClick={() => setTab(t.id)}
-                  className={`tab-underline relative pb-3 text-[13px] font-medium transition ${
-                    tab === t.id ? 'text-ink-100' : 'text-ink-400 hover:text-ink-200'
+                  onClick={() => selectTab(t.id)}
+                  className={`tab-underline relative inline-flex shrink-0 items-center gap-1.5 pb-3 text-[13px] font-medium transition ${
+                    tab === t.id ? 'text-white' : 'text-ink-400 hover:text-ink-200'
                   }`}
                 >
+                  {t.id === 'doctor' && <ShieldCheck className="h-3.5 w-3.5" />}
                   {t.label}
+                  {typeof t.badge === 'number' && t.badge > 0 && (
+                    <span className="rounded-full border border-warn-400/35 bg-warn-950 px-1.5 py-0.5 font-mono text-[9.5px] leading-none text-warn-300">
+                      {t.badge}
+                    </span>
+                  )}
                 </button>
               ))}
             </div>
+
+            {tab === 'doctor' && <DoctorPanel onWarningsCount={setDoctorWarnings} />}
 
             {tab === 'services' && (
               <div className="mt-5">

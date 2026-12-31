@@ -19,12 +19,14 @@ interface DotRipple {
  *   themselves (displacing, swelling, and illuminating crest dots).
  */
 export default function GlobalBackdrop() {
+  const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const spotRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    const container = containerRef.current;
     const canvas = canvasRef.current;
-    if (!canvas || typeof window === 'undefined') return;
+    if (!container || !canvas || typeof window === 'undefined') return;
     const ctx = canvas.getContext('2d', { alpha: true });
     if (!ctx) return;
 
@@ -49,19 +51,38 @@ export default function GlobalBackdrop() {
       energy: 0,
     };
 
-    const resize = () => {
-      width = window.innerWidth;
-      height = window.innerHeight;
-      dpr = Math.min(window.devicePixelRatio || 1, 2);
-      spacing = width < 640 ? 22 : 24;
-      canvas.width = Math.max(1, Math.floor(width * dpr));
-      canvas.height = Math.max(1, Math.floor(height * dpr));
-      canvas.style.width = `${width}px`;
-      canvas.style.height = `${height}px`;
+    const syncSize = (force = false) => {
+      const rect = container.getBoundingClientRect();
+      const nextWidth = Math.max(1, Math.round(rect.width || window.innerWidth));
+      const nextHeight = Math.max(1, Math.round(rect.height || window.innerHeight));
+      const nextDpr = Math.min(window.devicePixelRatio || 1, 2);
+      const pixelW = Math.max(1, Math.round(nextWidth * nextDpr));
+      const pixelH = Math.max(1, Math.round(nextHeight * nextDpr));
+
+      if (
+        force ||
+        nextWidth !== width ||
+        nextHeight !== height ||
+        nextDpr !== dpr ||
+        canvas.width !== pixelW ||
+        canvas.height !== pixelH
+      ) {
+        width = nextWidth;
+        height = nextHeight;
+        dpr = nextDpr;
+        spacing = width < 640 ? 22 : 24;
+        if (canvas.width !== pixelW) canvas.width = pixelW;
+        if (canvas.height !== pixelH) canvas.height = pixelH;
+      }
+      // Always reapply the DPR transform so a backgrounded GPU backing-store
+      // reset never leaves dots shrunk into the top-left 1/dpr quadrant.
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     };
 
+    const resize = () => syncSize(true);
+
     const drawStatic = () => {
+      syncSize(false);
       ctx.clearRect(0, 0, width, height);
       const cx = width * 0.5;
       const cy = height * 0.42;
@@ -93,6 +114,7 @@ export default function GlobalBackdrop() {
       raf = 0;
       if (paused) return;
 
+      syncSize(false);
       const t = now * 0.001;
 
       // Smooth pointer inertia & gentle wake decay
@@ -257,9 +279,16 @@ export default function GlobalBackdrop() {
       if (paused && raf) {
         window.cancelAnimationFrame(raf);
         raf = 0;
-      } else {
+      } else if (!paused) {
+        resize();
         start();
       }
+    };
+
+    const onPageShow = () => {
+      paused = document.hidden;
+      resize();
+      start();
     };
 
     const onMove = (e: PointerEvent) => {
@@ -322,10 +351,16 @@ export default function GlobalBackdrop() {
       }
     };
 
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(onResize) : null;
+    ro?.observe(container);
+    const vv = window.visualViewport;
+
     resize();
     start();
 
     window.addEventListener('resize', onResize, { passive: true });
+    vv?.addEventListener('resize', onResize, { passive: true });
+    window.addEventListener('pageshow', onPageShow);
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('pointermove', onMove, { passive: true });
     window.addEventListener('pointerdown', onDown, { passive: true });
@@ -334,7 +369,10 @@ export default function GlobalBackdrop() {
 
     return () => {
       if (raf) window.cancelAnimationFrame(raf);
+      ro?.disconnect();
       window.removeEventListener('resize', onResize);
+      vv?.removeEventListener('resize', onResize);
+      window.removeEventListener('pageshow', onPageShow);
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerdown', onDown);
@@ -345,6 +383,7 @@ export default function GlobalBackdrop() {
 
   return (
     <div
+      ref={containerRef}
       className="pointer-events-none fixed inset-0 z-0 overflow-hidden bg-ink-900"
       aria-hidden="true"
     >

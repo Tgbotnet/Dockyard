@@ -103,4 +103,20 @@ export const config = {
     1,
     Math.min(50, Number(process.env.DOCKER_DOCTOR_DISK_MIN_FREE_PCT || 15) || 15)
   ),
+  // Large-image safety defaults:
+  // - /dev/shm defaults to 256 MB (Docker's 64 MB default crashes Chromium/ML/Postgres/FFmpeg packs).
+  // - Deploy timeout defaults to 30 min (5 min killed large image pulls/builds mid-flight).
+  // - Healthcheck timeout defaults to 180 s for heavy image warm-up/migrations.
+  defaultShmSizeMb: Math.max(
+    64,
+    Math.min(16384, Number(process.env.DEFAULT_SHM_SIZE_MB || 256) || 256)
+  ),
+  deployTimeoutMs: Math.max(
+    60_000,
+    Number(process.env.DEPLOY_TIMEOUT_MS || 30 * 60 * 1000) || 30 * 60 * 1000
+  ),
+  deployHealthTimeoutMs: Math.max(
+    15_000,
+    Number(process.env.DEPLOY_HEALTH_TIMEOUT_MS || 180_000) || 180_000
+  ),
 };

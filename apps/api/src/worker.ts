@@ -18,7 +18,7 @@ process.on('unhandledRejection', (err: any) => {
   console.error('[worker] unhandledRejection:', err?.stack || err);
 });
 
-const DEPLOY_TIMEOUT_MS = Number(process.env.DEPLOY_TIMEOUT_MS || 300000);
+const DEPLOY_TIMEOUT_MS = config.deployTimeoutMs;
 // Simple per-(service, env) lock chain to serialize concurrent deploys of the same service.
 const serviceLocks = new Map<string, Promise<unknown>>();
 let bootstrapInFlight = false;

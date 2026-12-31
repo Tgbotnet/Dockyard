@@ -1,6 +1,7 @@
 import { config } from '../config.js';
 import { pool } from '../db.js';
 import { pruneDockerJunk } from './docker.js';
+import { getActiveDeployCount } from './deploy.js';
 
 export const ACTIVITY_RETENTION_DAYS = 7;
 export const DEPLOYMENT_RETENTION_DAYS = 10;
@@ -68,7 +69,7 @@ export async function pruneOldData(): Promise<{
 
     let dockerImagesDeleted = 0;
     let dockerReclaimedBytes = 0;
-    if (config.autoPruneDocker) {
+    if (config.autoPruneDocker && getActiveDeployCount() === 0) {
       const d = await pruneDockerJunk({ unusedAge: config.autoPruneImageAge, includeBuildCache: true }).catch(
         () => null
       );

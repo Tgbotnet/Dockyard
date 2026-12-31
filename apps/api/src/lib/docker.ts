@@ -249,10 +249,195 @@ export async function pullImageIfMissing(
   await pullImage(image, onLine, auth);
 }
 
+export interface DockerStreamOptions {
+  signal?: AbortSignal;
+  idleTimeoutMs?: number;
+  onEvent: (event: any) => void;
+}
+
+/**
+ * Consume a newline-delimited JSON stream from Docker Engine (pull/build)
+ * without buffering every progress object in memory (unlike dockerode's
+ * `followProgress`, which accumulates an unbounded `output[]` array and can
+ * OOM the worker on multi-GB images).
+ */
+export async function consumeDockerJsonStream(
+  stream: NodeJS.ReadableStream,
+  opts: DockerStreamOptions
+): Promise<void> {
+  const idleTimeoutMs = opts.idleTimeoutMs ?? 10 * 60 * 1000;
+  return new Promise<void>((resolve, reject) => {
+    let settled = false;
+    let streamError: Error | null = null;
+    let remainder = '';
+    let idleTimer: NodeJS.Timeout | null = null;
+
+    const cleanup = () => {
+      if (idleTimer) {
+        clearTimeout(idleTimer);
+        idleTimer = null;
+      }
+      opts.signal?.removeEventListener('abort', onAbort);
+    };
+
+    const destroyStream = () => {
+      try {
+        (stream as any)?.destroy?.();
+      } catch {
+        /* ignore */
+      }
+    };
+
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      destroyStream();
+      reject(err);
+    };
+
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (streamError) reject(streamError);
+      else resolve();
+    };
+
+    const resetIdle = () => {
+      if (idleTimeoutMs <= 0) return;
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        fail(
+          new Error(
+            `Docker stream stalled with no progress for ${Math.round(idleTimeoutMs / 1000)}s`
+          )
+        );
+      }, idleTimeoutMs);
+    };
+
+    const onAbort = () => {
+      fail(new Error('Deployment cancelled'));
+    };
+
+    if (opts.signal?.aborted) {
+      destroyStream();
+      reject(new Error('Deployment cancelled'));
+      return;
+    }
+
+    opts.signal?.addEventListener('abort', onAbort, { once: true });
+    resetIdle();
+
+    const processLine = (raw: string) => {
+      const trimmed = raw.trim();
+      if (!trimmed) return;
+      let event: any;
+      try {
+        event = JSON.parse(trimmed);
+      } catch {
+        return;
+      }
+      if (event?.error || event?.errorDetail?.message) {
+        const msg = String(event.errorDetail?.message || event.error);
+        if (!streamError) streamError = new Error(msg);
+      }
+      opts.onEvent(event);
+    };
+
+    stream.on('data', (chunk: Buffer | string) => {
+      if (settled) return;
+      resetIdle();
+      remainder += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+      const lines = remainder.split(/\r?\n/);
+      remainder = lines.pop() || '';
+      for (const line of lines) {
+        processLine(line);
+      }
+    });
+
+    stream.on('end', () => {
+      if (settled) return;
+      if (remainder.trim()) processLine(remainder);
+      remainder = '';
+      finish();
+    });
+
+    stream.on('close', () => {
+      if (settled) return;
+      if (remainder.trim()) processLine(remainder);
+      remainder = '';
+      finish();
+    });
+
+    stream.on('error', (err: any) => {
+      fail(err instanceof Error ? err : new Error(String(err)));
+    });
+  });
+}
+
+/**
+ * Coalesce Docker pull/build layer progress frames so multi-GB images produce
+ * readable milestone logs instead of tens of thousands of DB rows per deploy.
+ */
+export function createDockerProgressThrottler(
+  onLine: (line: string) => void | Promise<void>,
+  minIntervalMs = 1500
+): (event: any) => void {
+  const layerState = new Map<string, { status: string; pct: number; at: number }>();
+  const noisyStatuses = new Set(['Downloading', 'Extracting', 'Waiting', 'Preparing', 'Verifying Checksum']);
+
+  return (event: any) => {
+    if (!event) return;
+    if (event.error || event.errorDetail?.message) {
+      void onLine(String(event.errorDetail?.message || event.error));
+      return;
+    }
+    if (event.stream) {
+      for (const line of String(event.stream).split(/\r?\n/)) {
+        const clean = line.replace(/\x1b\[[0-9;]*m/g, '').trim();
+        if (clean) void onLine(clean);
+      }
+      return;
+    }
+    if (!event.status) return;
+    const status = String(event.status).trim();
+    const id = event.id ? String(event.id) : '';
+    const detail = event.progressDetail;
+    const current = Number(detail?.current || 0);
+    const total = Number(detail?.total || 0);
+    const pct = total > 0 ? Math.min(100, Math.floor((current / total) * 100)) : -1;
+    const now = Date.now();
+
+    if (id && noisyStatuses.has(status)) {
+      const prev = layerState.get(id);
+      if (prev && prev.status === status) {
+        const pctJump = pct >= 0 && prev.pct >= 0 ? pct - prev.pct : 0;
+        const elapsed = now - prev.at;
+        if (elapsed < minIntervalMs && pctJump < 10 && pct !== 100) {
+          return;
+        }
+      }
+      layerState.set(id, { status, pct, at: now });
+      // Bound map size for images with very large layer/step counts.
+      if (layerState.size > 512) {
+        const firstKey = layerState.keys().next().value;
+        if (firstKey !== undefined) layerState.delete(firstKey);
+      }
+    } else if (id) {
+      layerState.set(id, { status, pct, at: now });
+    }
+
+    const line = `${status}${id ? ` ${id}` : ''}${event.progress ? ` ${event.progress}` : ''}`.trim();
+    if (line) void onLine(line);
+  };
+}
+
 export async function pullImage(
   image: string,
   onLine: (line: string) => void | Promise<void>,
-  auth?: RegistryAuth
+  auth?: RegistryAuth,
+  streamOpts: { signal?: AbortSignal; idleTimeoutMs?: number } = {}
 ): Promise<void> {
   const opts: Record<string, any> = {};
   if (auth?.password || auth?.username) {
@@ -263,22 +448,11 @@ export async function pullImage(
     };
   }
   const stream = await docker.pull(image, opts);
-  await new Promise<void>((resolve, reject) => {
-    docker.modem.followProgress(
-      stream,
-      (err: any, output: any[]) => {
-        if (err) return reject(err);
-        const failure = (output || []).find((o) => o?.error);
-        if (failure) return reject(new Error(failure.error));
-        resolve();
-      },
-      (event: any) => {
-        const line = event?.status
-          ? `${event.status}${event.id ? ` ${event.id}` : ''}${event.progress ? ` ${event.progress}` : ''}`
-          : event?.stream || '';
-        if (line && String(line).trim()) void onLine(String(line).trim());
-      }
-    );
+  const throttler = createDockerProgressThrottler(onLine);
+  await consumeDockerJsonStream(stream, {
+    signal: streamOpts.signal,
+    idleTimeoutMs: streamOpts.idleTimeoutMs,
+    onEvent: throttler,
   });
 }
 
@@ -328,10 +502,27 @@ async function containerLogTail(containerId: string, lines = 30): Promise<string
       out.push(buf.subarray(offset + 8, offset + 8 + size).toString('utf8'));
       offset += 8 + size;
     }
-    return (out.length > 0 ? out.join('') : buf.toString('utf8')).trimEnd();
+    const text = (out.length > 0 ? out.join('') : buf.toString('utf8')).trimEnd();
+    return text.length > 8000 ? text.slice(-8000) : text;
   } catch {
     return '';
   }
+}
+
+function formatContainerExitMessage(state: any, logTail: string): string {
+  const code = state?.ExitCode;
+  const oom = Boolean(state?.OOMKilled);
+  const parts: string[] = [];
+  if (oom) {
+    parts.push(
+      `Container was killed by OOM (out of memory, exit code ${code ?? 137}) — increase its memory limit or check /dev/shm usage`
+    );
+  } else {
+    parts.push(`Container exited with code ${code}`);
+  }
+  if (state?.Error) parts.push(`Docker error: ${state.Error}`);
+  if (logTail) parts.push(logTail);
+  return parts.join('\n');
 }
 
 async function ensureSelectiveProxyOnNetwork(envNet: string): Promise<string | null> {
@@ -404,8 +595,10 @@ function applySelectiveProxyEnv(env: Record<string, string>, proxyUrl: string): 
 export async function startContainer(
   spec: RunSpec,
   log: (line: string) => void | Promise<void>,
-  timeoutMs = 90000
+  timeoutMs = config.deployHealthTimeoutMs,
+  signal?: AbortSignal
 ): Promise<StartedContainer> {
+  if (signal?.aborted) throw new Error('Deployment cancelled');
   const envNet = envNetworkName(spec.environmentId);
   await ensureNetwork(spec.environmentId, spec.projectId);
   await attachSelfToNetwork(envNet);
@@ -457,6 +650,11 @@ export async function startContainer(
   )
     ? (spec.restartPolicy as string)
     : 'unless-stopped';
+  const defaultShmBytes = config.defaultShmSizeMb * 1024 * 1024;
+  const shmBytes =
+    spec.memoryLimitMb && spec.memoryLimitMb > 0
+      ? Math.min(defaultShmBytes, Math.max(64 * 1024 * 1024, Math.floor((spec.memoryLimitMb * 1024 * 1024) / 2)))
+      : defaultShmBytes;
   const hostConfig: any = {
     NetworkMode: envNet,
     RestartPolicy:
@@ -465,6 +663,7 @@ export async function startContainer(
         : { Name: validRestart },
     Binds: spec.volumes.map((v) => `${v.dockerName}:${v.mountPath}`),
     PortBindings: portBindings,
+    ShmSize: shmBytes,
   };
   if (selectiveProxyUrl?.includes('host.docker.internal')) {
     hostConfig.ExtraHosts = ['host.docker.internal:host-gateway'];
@@ -492,8 +691,12 @@ export async function startContainer(
   let wrappedEntrypoint = false;
   try {
     const imgInfo = await docker.getImage(spec.image).inspect();
-    const ep: string[] = (imgInfo.Config?.Entrypoint as string[]) || [];
-    const cmd: string[] = (imgInfo.Config?.Cmd as string[]) || [];
+    const ep: string[] = Array.isArray(imgInfo.Config?.Entrypoint)
+      ? (imgInfo.Config.Entrypoint as string[])
+      : [];
+    const cmd: string[] = Array.isArray(imgInfo.Config?.Cmd)
+      ? (imgInfo.Config.Cmd as string[])
+      : [];
     const scriptEntrypoint =
       ep.length > 0 && /\.sh$/i.test(ep[0]) && !spec.cmdOverride;
     if (scriptEntrypoint) {
@@ -520,7 +723,8 @@ export async function startContainer(
 
   try {
     await container.start();
-    void log(`Container started (${containerName})`);
+    const memNote = spec.memoryLimitMb ? `${spec.memoryLimitMb} MB limit` : 'unlimited RAM';
+    void log(`Container started (${containerName}, ${memNote}, /dev/shm ${Math.round(shmBytes / (1024 * 1024))} MB)`);
 
     // Attach Traefik network so the proxy can reach public services.
     if (spec.publicNetworking && spec.port && spec.domains.length > 0) {
@@ -541,23 +745,21 @@ export async function startContainer(
 
     const check = spec.checkType;
     if (check === 'none' || !port) {
-      await sleep(1000);
+      await sleep(1500);
+      if (signal?.aborted) throw new Error('Deployment cancelled');
       const after = await container.inspect();
       if (!after.State.Running) {
-        throw new Error(
-          `Container exited with code ${after.State.ExitCode}\n${await containerLogTail(containerId)}`
-        );
+        throw new Error(formatContainerExitMessage(after.State, await containerLogTail(containerId)));
       }
       return { containerId, containerName, hostPort, internalIp };
     }
 
     let healthy = false;
     while (Date.now() < deadline) {
+      if (signal?.aborted) throw new Error('Deployment cancelled');
       const st = await container.inspect();
       if (!st.State.Running) {
-        throw new Error(
-          `Container exited with code ${st.State.ExitCode}\n${await containerLogTail(containerId)}`
-        );
+        throw new Error(formatContainerExitMessage(st.State, await containerLogTail(containerId)));
       }
       if (st.State.Health?.Status === 'healthy') {
         healthy = true;

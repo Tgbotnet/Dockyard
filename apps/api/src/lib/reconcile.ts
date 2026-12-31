@@ -125,11 +125,13 @@ export async function reconcileSingleDeployment(
       }
     }
 
-    const isCrash = exitCode !== null && exitCode !== 0;
+    const isOom = Boolean(info?.State?.OOMKilled);
+    const isCrash = isOom || (exitCode !== null && exitCode !== 0);
     const nextStatus = isCrash ? 'crashed' : 'stopped';
-    const msg =
-      info?.State?.Error ||
-      `Container is not running (state: ${stateStatus}${exitCode !== null ? `, exit code ${exitCode}` : ''})`;
+    const msg = isOom
+      ? `Container was killed by OOM (out of memory, exit code ${exitCode ?? 137}) — increase its memory limit or check /dev/shm usage`
+      : info?.State?.Error ||
+        `Container is not running (state: ${stateStatus}${exitCode !== null ? `, exit code ${exitCode}` : ''})`;
     await markStatusAndBroadcast(dep, nextStatus, msg);
     return nextStatus;
   } finally {

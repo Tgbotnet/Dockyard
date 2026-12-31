@@ -57,14 +57,17 @@ export default function MobileDock({
               onClick={() => navigate(item.path)}
               aria-label={item.label}
               aria-current={active ? 'page' : undefined}
-              className={`dock-item relative flex min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-[19px] py-2 transition ${
+              className={`dock-item relative flex min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-[19px] py-2 ${
                 active
-                  ? 'bg-white/[0.14] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
+                  ? 'bg-white/[0.15] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.28)]'
                   : 'text-ink-400 hover:text-ink-100'
               }`}
             >
-              <Icon className={`h-[18px] w-[18px] ${active ? 'scale-105' : ''}`} />
-              <span className="truncate text-[9.5px] font-medium leading-none tracking-[0.01em]">
+              {active && (
+                <span className="absolute left-1/2 top-1 h-[2.5px] w-4 -translate-x-1/2 rounded-full bg-white shadow-[0_0_8px_rgba(255,255,255,0.75)]" />
+              )}
+              <Icon className={`h-[18px] w-[18px] transition-transform duration-200 ${active ? 'scale-105' : ''}`} />
+              <span className="truncate text-[9.5px] font-medium leading-none tracking-[0.015em]">
                 {item.label}
               </span>
             </button>

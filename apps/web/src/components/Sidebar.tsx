@@ -110,31 +110,35 @@ export default function Sidebar({
   return (
     <>
       {/* Desktop sidebar */}
-      <aside className="hidden h-full w-[248px] shrink-0 flex-col border-r border-white/[0.07] bg-ink-950/75 backdrop-blur-2xl md:flex">
-        <div className="flex items-center justify-between gap-2 px-3.5 py-3.5">
+      <aside className="hidden h-full w-[252px] shrink-0 flex-col border-r border-white/[0.08] bg-gradient-to-b from-ink-950/85 to-[#070709]/88 backdrop-blur-2xl md:flex">
+        <div className="flex items-center justify-between gap-2 px-3.5 py-4">
           <button
             onClick={() => navigate('/')}
-            className="flex min-w-0 flex-1 items-center gap-2.5 rounded-[12px] px-1.5 py-1.5 text-left transition hover:bg-white/[0.05]"
+            className="group flex min-w-0 flex-1 items-center gap-2.5 rounded-[12px] px-1.5 py-1.5 text-left transition hover:bg-white/[0.05]"
           >
-            <Logo size={28} />
+            <span className="transition-transform duration-300 group-hover:scale-105">
+              <Logo size={28} />
+            </span>
             <div className="min-w-0 flex-1">
-              <div className="truncate font-display text-[14.5px] font-semibold tracking-[-0.015em] text-ink-100">
+              <div className="truncate font-display text-[15.5px] font-semibold tracking-[-0.025em] text-white">
                 Dockyard
               </div>
-              <div className="truncate text-[10.5px] text-ink-500">Self-hosted PaaS</div>
+              <div className="truncate font-mono text-[9.5px] uppercase tracking-[0.08em] text-ink-500">
+                PaaS Console
+              </div>
             </div>
           </button>
         </div>
 
         {/* Quick command palette trigger */}
-        <div className="px-3 pb-2">
+        <div className="px-3 pb-2.5">
           <button
             onClick={() => setPaletteOpen(true)}
-            className="flex h-9 w-full items-center gap-2 rounded-[11px] border border-white/[0.08] bg-white/[0.03] px-2.5 text-[12px] text-ink-400 transition hover:border-white/20 hover:bg-white/[0.06] hover:text-ink-100"
+            className="flex h-9 w-full items-center gap-2 rounded-[11px] border border-white/[0.09] bg-white/[0.035] px-2.5 text-[12px] text-ink-400 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] transition hover:border-white/22 hover:bg-white/[0.07] hover:text-white"
           >
             <Search className="h-3.5 w-3.5 shrink-0 text-ink-500" />
             <span className="flex-1 truncate text-left">Jump to…</span>
-            <kbd className="hidden items-center gap-0.5 rounded-[5px] border border-white/10 bg-ink-800/80 px-1.5 py-0.5 font-mono text-[9.5px] text-ink-400 sm:inline-flex">
+            <kbd className="hidden items-center gap-0.5 rounded-[5px] border border-white/12 bg-ink-800/80 px-1.5 py-0.5 font-mono text-[9.5px] text-ink-300 sm:inline-flex">
               <Command className="h-2.5 w-2.5" />K
             </kbd>
           </button>
@@ -147,16 +151,20 @@ export default function Sidebar({
               <button
                 key={item.path}
                 onClick={() => navigate(item.path)}
-                className={`nav-item relative flex w-full items-center gap-2.5 rounded-[11px] px-2.5 py-2 text-[13px] font-medium ${
+                className={`nav-item group relative flex w-full items-center gap-2.5 rounded-[11px] px-2.5 py-2 text-[13px] font-medium ${
                   item.active
-                    ? 'bg-white/[0.1] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]'
+                    ? 'bg-white/[0.11] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.16),0_4px_16px_rgba(0,0,0,0.3)]'
                     : 'text-ink-400 hover:bg-white/[0.05] hover:text-ink-100'
                 }`}
               >
                 {item.active && (
-                  <span className="absolute left-0 top-1/2 h-4 w-[3px] -translate-y-1/2 rounded-r-full bg-white shadow-[0_0_8px_rgba(255,255,255,0.6)]" />
+                  <span className="absolute left-0 top-1/2 h-4 w-[3px] -translate-y-1/2 rounded-r-full bg-white shadow-[0_0_10px_rgba(255,255,255,0.8)]" />
                 )}
-                <Icon className={`h-4 w-4 ${item.active ? 'text-white' : 'text-ink-500'}`} />
+                <Icon
+                  className={`h-4 w-4 transition-transform duration-200 group-hover:scale-105 ${
+                    item.active ? 'text-white' : 'text-ink-500 group-hover:text-ink-200'
+                  }`}
+                />
                 <span>{item.label}</span>
               </button>
             );
@@ -164,7 +172,7 @@ export default function Sidebar({
 
           <button
             onClick={handleNewProject}
-            className="nav-item mt-1.5 flex w-full items-center gap-2.5 rounded-[11px] border border-dashed border-white/15 px-2.5 py-2 text-[12.5px] font-medium text-ink-300 hover:border-white/35 hover:bg-white/[0.06] hover:text-white"
+            className="nav-item mt-2 flex w-full items-center gap-2.5 rounded-[11px] border border-dashed border-white/15 px-2.5 py-2 text-[12.5px] font-medium text-ink-300 hover:border-white/35 hover:bg-white/[0.06] hover:text-white"
           >
             <Plus className="h-3.5 w-3.5" />
             New project
@@ -172,16 +180,16 @@ export default function Sidebar({
 
           {projects.length > 0 && (
             <div className="pt-5">
-              <div className="flex items-center justify-between px-2.5 pb-1.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-ink-500">
+              <div className="flex items-center justify-between px-2.5 pb-1.5 font-mono text-[9.5px] font-semibold uppercase tracking-[0.1em] text-ink-500">
                 <span>Projects</span>
-                <span className="font-mono text-[9.5px] text-ink-500">{projects.length}</span>
+                <span className="text-ink-500">{projects.length}</span>
               </div>
               <div className="space-y-0.5">
                 {projects.slice(0, 10).map((p) => {
                   const isActive = location.pathname === `/projects/${p.id}`;
                   const dotColor =
                     p.status === 'active'
-                      ? 'bg-ok-400'
+                      ? 'bg-ok-400 text-ok-400 status-beacon'
                       : p.status === 'failed'
                         ? 'bg-err-400'
                         : p.status === 'building'
@@ -193,11 +201,11 @@ export default function Sidebar({
                       onClick={() => navigate(`/projects/${p.id}`)}
                       className={`nav-item flex w-full items-center gap-2 rounded-[9px] px-2.5 py-1.5 text-[12.5px] ${
                         isActive
-                          ? 'bg-white/[0.1] text-white'
+                          ? 'bg-white/[0.11] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.1)]'
                           : 'text-ink-400 hover:bg-white/[0.05] hover:text-ink-100'
                       }`}
                     >
-                      <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[6px] border border-white/10 bg-white/[0.06] text-[10px] font-semibold uppercase text-ink-200">
+                      <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[6px] border border-white/12 bg-white/[0.06] font-display text-[10px] font-semibold uppercase text-ink-100">
                         {p.name.slice(0, 1)}
                       </span>
                       <span className="min-w-0 flex-1 truncate text-left">{p.name}</span>

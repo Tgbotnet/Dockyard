@@ -38,14 +38,16 @@ export default function Login({ returnTo }: { returnTo?: string }) {
 
   return (
     <div className="page-enter relative flex h-full items-center justify-center overflow-hidden px-4">
-      <div className="relative w-full max-w-[392px]">
-        <div className="animate-pop-in mb-6 flex flex-col items-center gap-3.5">
-          <Logo size={44} />
+      <div className="relative w-full max-w-[408px]">
+        <div className="animate-pop-in mb-7 flex flex-col items-center gap-4">
+          <div className="relative flex h-16 w-16 items-center justify-center rounded-[20px] border border-white/15 bg-white/[0.04] shadow-[0_18px_46px_rgba(0,0,0,0.65),inset_0_1px_0_rgba(255,255,255,0.22)] backdrop-blur-xl">
+            <Logo size={40} />
+          </div>
           <div className="text-center">
-            <h1 className="font-display text-[24px] font-semibold leading-[1.15] tracking-[-0.02em] text-ink-100">
+            <h1 className="font-display text-[28px] font-semibold leading-[1.1] tracking-[-0.03em] text-white">
               Sign in to Dockyard
             </h1>
-            <p className="mt-1 text-[13px] text-ink-400">
+            <p className="mt-1.5 text-[13.5px] text-ink-400">
               Self-hosted Docker PaaS &amp; orchestration console
             </p>
           </div>
@@ -53,10 +55,10 @@ export default function Login({ returnTo }: { returnTo?: string }) {
         <form
           key={shake}
           onSubmit={submit}
-          className={`rounded-[16px] border border-ink-700 bg-ink-850/90 p-6 shadow-[0_28px_70px_rgba(5,3,12,0.6)] backdrop-blur-xl sm:p-7 ${
+          className={`glass rounded-[20px] p-6 sm:p-7 ${
             shake > 0 && error ? 'animate-shake' : 'animate-pop-in'
           }`}
-          style={{ animationDelay: shake > 0 ? undefined : '60ms' }}
+          style={{ animationDelay: shake > 0 ? undefined : '70ms' }}
         >
           <div>
             <label htmlFor="login-username" className="mb-1.5 block text-[12px] font-medium text-ink-400">

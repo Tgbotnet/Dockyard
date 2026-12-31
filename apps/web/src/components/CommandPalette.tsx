@@ -363,6 +363,19 @@ export default function CommandPalette({
         },
       },
       {
+        id: 'nav-doctor',
+        group: 'Navigate',
+        label: 'Dockyard Doctor',
+        hint: 'Health score, diagnostics & one-click repairs',
+        icon: Shield,
+        iconClass: 'text-ok-300',
+        keywords: 'doctor repair heal diagnostics oom disk network cleanup',
+        run: () => {
+          onClose();
+          navigate('/observability?tab=doctor');
+        },
+      },
+      {
         id: 'nav-proxy',
         group: 'Navigate',
         label: 'Network proxy',

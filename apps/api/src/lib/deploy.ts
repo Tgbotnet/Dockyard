@@ -19,6 +19,8 @@ import {
   removeContainerById,
   stopContainerById,
   RegistryAuth,
+  consumeDockerJsonStream,
+  createDockerProgressThrottler,
 } from './docker.js';
 import { publish, CHANNELS, newRedis } from './redis.js';
 import {
@@ -33,6 +35,12 @@ import {
 import { normalizeName } from '@railclone/shared';
 
 export type LogFn = (line: string) => Promise<void> | void;
+
+let activeDeploysCount = 0;
+
+export function getActiveDeployCount(): number {
+  return activeDeploysCount;
+}
 
 let queue: Queue | null = null;
 
@@ -164,23 +172,82 @@ async function setStatus(deploymentId: string, status: string, extra: Record<str
   await query(`UPDATE deployments SET ${sets.join(', ')} WHERE id = $1`, params);
 }
 
-function makeLogger(deploymentId: string, extraSecrets: string[] = []): LogFn {
+function makeLogger(
+  deploymentId: string,
+  extraSecrets: string[] = []
+): { log: LogFn; flush: () => Promise<void> } {
   const channel = CHANNELS.buildLogs(deploymentId);
-  return async (line: string) => {
-    const text = redactSecret(String(line), extraSecrets).split(/\r?\n/).filter((l) => l.length > 0);
-    for (const l of text) {
-      const ts = new Date().toISOString();
+  const pending: string[] = [];
+  let flushTimer: NodeJS.Timeout | null = null;
+  let flushing: Promise<void> | null = null;
+  let dropped = 0;
+
+  const drainOnce = async (): Promise<void> => {
+    while (pending.length > 0) {
+      const batch = pending.splice(0, 100);
+      if (dropped > 0) {
+        batch.unshift(`[... ${dropped} intermediate progress lines omitted to protect memory ...]`);
+        dropped = 0;
+      }
       try {
-        await query('INSERT INTO build_logs (deployment_id, message) VALUES ($1, $2)', [
-          deploymentId,
-          l,
-        ]);
+        await query(
+          'INSERT INTO build_logs (deployment_id, message) SELECT $1, unnest($2::text[])',
+          [deploymentId, batch]
+        );
       } catch {
         /* ignore log persistence errors */
       }
-      void publish(channel, JSON.stringify({ ts, line: l }));
     }
   };
+
+  const flush = async (): Promise<void> => {
+    if (flushTimer) {
+      clearTimeout(flushTimer);
+      flushTimer = null;
+    }
+    if (flushing) {
+      await flushing;
+    }
+    if (pending.length === 0) return;
+    flushing = drainOnce().finally(() => {
+      flushing = null;
+    });
+    await flushing;
+  };
+
+  const scheduleFlush = () => {
+    if (pending.length >= 50) {
+      void flush();
+      return;
+    }
+    if (!flushTimer) {
+      flushTimer = setTimeout(() => {
+        flushTimer = null;
+        void flush();
+      }, 150);
+      flushTimer.unref?.();
+    }
+  };
+
+  const log: LogFn = (line: string) => {
+    const text = redactSecret(String(line), extraSecrets)
+      .split(/\r?\n/)
+      .filter((l) => l.length > 0);
+    for (const raw of text) {
+      const l = raw.length > 4000 ? raw.slice(0, 4000) : raw;
+      const ts = new Date().toISOString();
+      if (pending.length >= 2000) {
+        // Drop oldest intermediate line so memory stays strictly bounded on massive builds.
+        pending.shift();
+        dropped++;
+      }
+      pending.push(l);
+      void publish(channel, JSON.stringify({ ts, line: l }));
+    }
+    scheduleFlush();
+  };
+
+  return { log, flush };
 }
 
 function runStreaming(
@@ -273,7 +340,8 @@ async function buildDockerfile(
   dir: string,
   tag: string,
   dockerfile: string,
-  log: LogFn
+  log: LogFn,
+  signal?: AbortSignal
 ): Promise<void> {
   const resolved = path.resolve(dir, dockerfile);
   if (!resolved.startsWith(path.resolve(dir) + path.sep) && resolved !== path.resolve(dir)) {
@@ -283,36 +351,35 @@ async function buildDockerfile(
   const tar = tarFs.pack(dir, {
     ignore: (name: string) => /(^|\/)(\.git|node_modules)(\/|$)/.test(name),
   });
-  const stream = await docker.buildImage(tar as any, {
-    t: tag,
-    dockerfile,
-    rm: true,
-    pull: false,
+  let tarError: Error | null = null;
+  tar.on('error', (err: any) => {
+    tarError = err instanceof Error ? err : new Error(String(err));
   });
-  await new Promise<void>((resolve, reject) => {
-    docker.modem.followProgress(
-      stream,
-      (err: any, output: any[]) => {
-        if (err) return reject(err);
-        const failure = (output || []).find((o) => o?.error);
-        if (failure) return reject(new Error(failure.error));
-        resolve();
-      },
-      (event: any) => {
-        if (event?.stream) {
-          for (const line of String(event.stream).split(/\r?\n/)) {
-            if (line.trim()) void log(line.replace(/\x1b\[[0-9;]*m/g, ''));
-          }
-        } else if (event?.error) {
-          void log(String(event.error));
-        } else if (event?.status) {
-          void log(
-            `${event.status}${event.id ? ` ${event.id}` : ''}${event.progress ? ` ${event.progress}` : ''}`
-          );
-        }
-      }
-    );
-  });
+  const onAbort = () => {
+    try {
+      tar.destroy();
+    } catch {
+      /* ignore */
+    }
+  };
+  signal?.addEventListener('abort', onAbort, { once: true });
+  try {
+    const stream = await docker.buildImage(tar as any, {
+      t: tag,
+      dockerfile,
+      rm: true,
+      pull: false,
+    });
+    const throttler = createDockerProgressThrottler(log);
+    await consumeDockerJsonStream(stream, {
+      signal,
+      onEvent: throttler,
+    });
+    if (tarError) throw tarError;
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
+    onAbort();
+  }
   await log('Docker image built.');
 }
 
@@ -448,7 +515,7 @@ async function autoBuild(
   }
   await log(`Falling back to built-in zero-config builder (stack: ${auto.stack})`);
   await fs.writeFile(path.join(dir, '.railclone.Dockerfile'), auto.dockerfile, 'utf8');
-  await buildDockerfile(dir, tag, '.railclone.Dockerfile', log);
+  await buildDockerfile(dir, tag, '.railclone.Dockerfile', log, signal);
 }
 
 async function buildNixpacks(
@@ -584,7 +651,7 @@ export async function performDeploy(
   opts: { signal?: AbortSignal; rollbackFromId?: string } = {}
 ): Promise<{ ok: boolean; error?: string }> {
   const extraSecrets: string[] = [];
-  const log = makeLogger(deploymentId, extraSecrets);
+  const { log, flush: flushLogs } = makeLogger(deploymentId, extraSecrets);
   const dep = await queryOne('SELECT * FROM deployments WHERE id = $1', [deploymentId]);
   if (!dep) return { ok: false, error: 'Deployment not found' };
   if (dep.status === 'stopped' && dep.error === 'Cancelled by user') {
@@ -617,6 +684,7 @@ export async function performDeploy(
   }
 
   let buildDir: string | null = null;
+  activeDeploysCount++;
 
   try {
     // A deployment that was already superseded (or deleted) must not be revived by
@@ -675,7 +743,7 @@ export async function performDeploy(
         await log(`Detected ${dockerSource.label} — building with Docker`);
         await withDockerRepair(
           `docker build (${service.name})`,
-          () => buildDockerfile(dockerSource.contextDir, tagToBuild, dockerSource.dockerfile, log),
+          () => buildDockerfile(dockerSource.contextDir, tagToBuild, dockerSource.dockerfile, log, opts.signal),
           repairCtx
         );
       } else if (dockerSource?.kind === 'image') {
@@ -693,7 +761,7 @@ export async function performDeploy(
         imageTag = dockerSource.image;
         await withDockerRepair(
           `image pull (${imageTag})`,
-          () => pullImage(imageTag!, log, auth),
+          () => pullImage(imageTag!, log, auth, { signal: opts.signal }),
           repairCtx
         );
       } else {
@@ -729,7 +797,7 @@ export async function performDeploy(
         await log(`Pulling image ${imageTag}${auth ? ' (with registry credentials)' : ''} ...`);
         await withDockerRepair(
           `image pull (${imageTag})`,
-          () => pullImage(imageTag!, log, auth),
+          () => pullImage(imageTag!, log, auth, { signal: opts.signal }),
           {
             deploymentId,
             serviceId: service.id,
@@ -931,7 +999,8 @@ export async function performDeploy(
               restartPolicy: (service as any).restart_policy || 'unless-stopped',
             },
             log,
-            90000
+            config.deployHealthTimeoutMs,
+            opts.signal
           ),
         {
           deploymentId,
@@ -1024,11 +1093,15 @@ export async function performDeploy(
     await broadcast(opts.signal?.aborted ? 'stopped' : 'failed');
     return { ok: false, error: message };
   } finally {
+    activeDeploysCount = Math.max(0, activeDeploysCount - 1);
+    await flushLogs().catch(() => {});
     if (buildDir) {
       await fs.rm(buildDir, { recursive: true, force: true }).catch(() => {});
     }
-    if (config.autoPruneDocker) {
-      // Remove dangling layers & build cache left by this deploy so small disks never fill up.
+    // Never prune build cache or dangling layers while another concurrent deploy
+    // is still building/pulling — that causes containerd ingest races and crashes
+    // large multi-layer images even when disk and RAM are abundant.
+    if (config.autoPruneDocker && activeDeploysCount === 0) {
       void pruneDockerJunk({
         unusedAge: config.autoPruneImageAge,
         includeBuildCache: Boolean(buildDir),

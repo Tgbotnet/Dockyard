@@ -27,6 +27,12 @@ import { ConfirmDialog } from '../components/ConfirmDialog';
 type SortMode = 'recent' | 'name' | 'services' | 'status';
 type StatusFilter = 'all' | 'active' | 'building' | 'failed' | 'idle';
 
+function trackSpotlight(e: React.PointerEvent<HTMLElement>) {
+  const rect = e.currentTarget.getBoundingClientRect();
+  e.currentTarget.style.setProperty('--sx', `${e.clientX - rect.left}px`);
+  e.currentTarget.style.setProperty('--sy', `${e.clientY - rect.top}px`);
+}
+
 export default function Dashboard() {
   const navigate = useNavigate();
   const toast = useToast();
@@ -239,16 +245,20 @@ export default function Dashboard() {
             {/* Header */}
             <div className="flex flex-wrap items-end justify-between gap-4">
               <div>
-                <h1 className="font-display text-[28px] font-semibold tracking-[-0.025em] text-ink-100 sm:text-[32px]">
+                <div className="mb-1 flex items-center gap-2 font-mono text-[10px] uppercase tracking-[0.14em] text-ink-500">
+                  <span className="h-1.5 w-1.5 rounded-full bg-ok-400 text-ok-400 status-beacon" />
+                  Control Plane
+                </div>
+                <h1 className="font-display text-[32px] font-semibold leading-[1.05] tracking-[-0.035em] text-white sm:text-[38px]">
                   Workspace
                 </h1>
-                <p className="mt-1 text-[13px] text-ink-400">
+                <p className="mt-1.5 text-[13.5px] text-ink-400">
                   Manage your projects, services, databases, and live deployments.
                 </p>
               </div>
               <button
                 onClick={() => startLauncher('empty')}
-                className="btn-primary btn-sheen hidden h-10 items-center gap-2 rounded-[11px] px-4 text-[13px] font-semibold text-ink-950 sm:inline-flex"
+                className="btn-primary btn-sheen hidden h-10 items-center gap-2 rounded-[12px] px-4 text-[13px] font-semibold text-ink-950 sm:inline-flex"
               >
                 <FolderPlus className="h-4 w-4" /> New Project
               </button>
@@ -256,7 +266,7 @@ export default function Dashboard() {
 
             {/* Server Migration / One-Click Restore Banner */}
             {migration && migration.missingHere > 0 && (
-              <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-[14px] border border-white/15 bg-ink-850/90 px-4 py-3 backdrop-blur-xl">
+              <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-[16px] border border-white/15 bg-ink-850/85 px-4 py-3.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.12)] backdrop-blur-xl">
                 <div className="min-w-0">
                   <div className="text-[13px] font-semibold text-ink-100">
                     {migration.onOtherServer > 0
@@ -282,55 +292,58 @@ export default function Dashboard() {
             )}
 
             {/* KPI Strip */}
-            <div className="mt-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
+            <div className="stagger mt-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
               {[
-                { label: 'Projects', value: totals.projects, sub: 'Total workspaces', dot: 'bg-brand-400' },
-                { label: 'Services', value: totals.services, sub: 'Across default envs', dot: 'bg-info-400' },
-                { label: 'Online', value: totals.active, sub: `${totals.building} deploying`, dot: 'bg-ok-400' },
+                { label: 'Projects', value: totals.projects, sub: 'Total workspaces', dot: 'bg-white', beacon: false },
+                { label: 'Services', value: totals.services, sub: 'Across default envs', dot: 'bg-info-400', beacon: false },
+                { label: 'Online', value: totals.active, sub: `${totals.building} deploying`, dot: 'bg-ok-400 text-ok-400', beacon: totals.active > 0 },
                 {
                   label: 'Needs attention',
                   value: totals.failed,
                   sub: totals.failed === 0 ? 'All healthy' : 'Failed or crashed',
-                  dot: totals.failed > 0 ? 'bg-err-400' : 'bg-ink-600',
+                  dot: totals.failed > 0 ? 'bg-err-400 text-err-400' : 'bg-ink-600',
+                  beacon: totals.failed > 0,
                 },
               ].map((kpi) => (
                 <div
                   key={kpi.label}
-                  className="stat-card rounded-[13px] border border-ink-700 bg-ink-850/90 px-4 py-3.5"
+                  onPointerMove={trackSpotlight}
+                  className="spotlight-card rounded-[16px] border border-white/[0.09] bg-ink-850/85 px-4 py-4 backdrop-blur-xl"
                 >
-                  <div className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.08em] text-ink-500">
-                    <span className={`h-1.5 w-1.5 rounded-full ${kpi.dot}`} />
+                  <div className="flex items-center gap-2 font-mono text-[10px] uppercase tracking-[0.1em] text-ink-500">
+                    <span className={`h-1.5 w-1.5 rounded-full ${kpi.dot} ${kpi.beacon ? 'status-beacon' : ''}`} />
                     {kpi.label}
                   </div>
-                  <div className="mt-1.5 font-display text-[26px] font-semibold leading-none tracking-[-0.025em] text-ink-100 tabular-nums">
+                  <div className="mt-2 font-display text-[30px] font-semibold leading-none tracking-[-0.035em] text-white tabular-nums">
                     {kpi.value}
                   </div>
-                  <div className="mt-1 text-[11px] text-ink-500">{kpi.sub}</div>
+                  <div className="mt-1.5 text-[11.5px] text-ink-500">{kpi.sub}</div>
                 </div>
               ))}
             </div>
 
             {/* Quick Start Launcher */}
-            <div className="mt-6">
-              <div className="mb-2.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-ink-500">
+            <div className="mt-7">
+              <div className="mb-2.5 font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-500">
                 Quick start
               </div>
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
+              <div className="stagger grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
                 {quickActions.map((qa) => {
                   const Icon = qa.icon;
                   return (
                     <button
                       key={qa.id}
                       onClick={qa.onClick}
-                      className="group flex items-start gap-3 rounded-[12px] border border-ink-700 bg-ink-850/80 p-3.5 text-left transition hover:-translate-y-[1px] hover:border-brand-400/45 hover:bg-ink-800"
+                      onPointerMove={trackSpotlight}
+                      className="spotlight-card group flex items-start gap-3 rounded-[14px] border border-white/[0.09] bg-ink-850/80 p-3.5 text-left backdrop-blur-xl"
                     >
                       <span
-                        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-[9px] border ${qa.color}`}
+                        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border transition-transform duration-200 group-hover:scale-105 ${qa.color}`}
                       >
                         <Icon className="h-4 w-4" />
                       </span>
                       <div className="min-w-0">
-                        <div className="truncate text-[12.5px] font-semibold text-ink-100">
+                        <div className="truncate font-display text-[13px] font-semibold tracking-[-0.01em] text-white">
                           {qa.title}
                         </div>
                         <div className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-ink-500">
@@ -534,14 +547,15 @@ export default function Dashboard() {
                             navigate(`/projects/${p.id}`);
                           }
                         }}
-                        className="group relative flex cursor-pointer flex-col overflow-hidden rounded-[14px] border border-ink-700 bg-ink-850 p-4 text-left transition duration-200 hover:-translate-y-[2px] hover:border-brand-400/45 hover:bg-ink-800/90 hover:shadow-[0_18px_44px_rgba(5,3,12,0.5)]"
+                        onPointerMove={trackSpotlight}
+                        className="spotlight-card group relative flex cursor-pointer flex-col rounded-[18px] border border-white/[0.1] bg-ink-850/85 p-4 text-left backdrop-blur-xl"
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0">
-                            <h3 className="truncate font-display text-[16px] font-semibold tracking-[-0.015em] text-ink-100">
+                            <h3 className="truncate font-display text-[17px] font-semibold tracking-[-0.025em] text-white">
                               {p.name}
                             </h3>
-                            <p className="mt-0.5 text-[11.5px] text-ink-500">
+                            <p className="mt-0.5 font-mono text-[11px] text-ink-500">
                               {p.service_count ?? 0} service{p.service_count === 1 ? '' : 's'} ·{' '}
                               {p.environment_count ?? 1} env
                             </p>
@@ -560,10 +574,12 @@ export default function Dashboard() {
                         </div>
 
                         {/* Mini canvas preview */}
-                        <div className="relative mt-3.5 flex h-[86px] items-center justify-center overflow-hidden rounded-[10px] border border-ink-700/80 bg-[#08080a]">
-                          <div className="canvas-dots opacity-55" />
+                        <div className="relative mt-3.5 flex h-[88px] items-center justify-center overflow-hidden rounded-[12px] border border-white/[0.08] bg-[#070709]/90 shadow-[inset_0_2px_10px_rgba(0,0,0,0.45)]">
+                          <div className="canvas-dots opacity-60" />
                           {svcs.length === 0 ? (
-                            <span className="relative text-[11px] text-ink-500">Empty canvas</span>
+                            <span className="relative font-mono text-[10.5px] uppercase tracking-[0.08em] text-ink-500">
+                              Empty canvas
+                            </span>
                           ) : (
                             <div className="relative flex flex-wrap items-center justify-center gap-2 px-3">
                               {svcs.slice(0, 6).map((s) => {
@@ -573,23 +589,23 @@ export default function Dashboard() {
                                   <span
                                     key={s.id}
                                     title={`${s.name} (${s.status})`}
-                                    className="relative flex h-9 w-9 items-center justify-center rounded-[9px] border border-ink-700 bg-ink-850/95 text-ink-300 shadow"
+                                    className="relative flex h-9 w-9 items-center justify-center rounded-[10px] border border-white/[0.1] bg-ink-850/95 text-ink-300 shadow-[0_6px_16px_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,255,255,0.08)] transition-transform duration-200 group-hover:scale-[1.03]"
                                   >
                                     {isDb ? (
                                       <Database className="h-4 w-4 text-info-300" />
                                     ) : s.source_type === 'repo' ? (
-                                      <GitBranch className="h-4 w-4 text-brand-300" />
+                                      <GitBranch className="h-4 w-4 text-white" />
                                     ) : (
                                       <Globe className="h-4 w-4 text-ok-300" />
                                     )}
                                     <span
-                                      className={`absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full ring-2 ring-[#08080a] ${dotCls}`}
+                                      className={`absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full ring-2 ring-[#070709] ${dotCls}`}
                                     />
                                   </span>
                                 );
                               })}
                               {svcs.length > 6 && (
-                                <span className="flex h-9 items-center rounded-[9px] border border-ink-700 bg-ink-850 px-2 font-mono text-[10px] text-ink-400">
+                                <span className="flex h-9 items-center rounded-[10px] border border-white/[0.1] bg-ink-850 px-2 font-mono text-[10px] text-ink-400">
                                   +{svcs.length - 6}
                                 </span>
                               )}
@@ -598,14 +614,21 @@ export default function Dashboard() {
                         </div>
 
                         <div className="mt-3.5 flex items-center justify-between text-[11.5px]">
-                          <span className="flex items-center gap-1.5 text-ink-400">
-                            <span className={`h-2 w-2 rounded-full ${st.dot}`} />
+                          <span className="flex items-center gap-2 text-ink-400">
+                            <span
+                              className={`h-2 w-2 rounded-full ${st.dot} ${
+                                p.status === 'active' ? 'status-beacon text-ok-400' : ''
+                              }`}
+                            />
                             <span className="truncate">
                               {p.defaultEnvironment?.name || 'production'} ·{' '}
-                              {p.activeCount ?? 0}/{p.service_count ?? 0} online
+                              <span className="font-mono text-[11px] text-ink-300">
+                                {p.activeCount ?? 0}/{p.service_count ?? 0}
+                              </span>{' '}
+                              online
                             </span>
                           </span>
-                          <span className="text-ink-500 tabular-nums">{timeAgo(p.created_at)}</span>
+                          <span className="font-mono text-[10.5px] text-ink-500">{timeAgo(p.created_at)}</span>
                         </div>
                       </div>
                     );

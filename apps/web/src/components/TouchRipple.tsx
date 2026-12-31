@@ -31,7 +31,7 @@ export default function TouchRipple() {
       setRipples((prev) => [...prev.slice(-4), { id, x: e.clientX, y: e.clientY, size: 112 }]);
       window.setTimeout(() => {
         setRipples((prev) => prev.filter((r) => r.id !== id));
-      }, 620);
+      }, 660);
     };
 
     window.addEventListener('pointerdown', onDown, { passive: true });
@@ -52,6 +52,7 @@ export default function TouchRipple() {
           className="absolute -translate-x-1/2 -translate-y-1/2"
         >
           <span className="wave-glow absolute inset-0 rounded-full" />
+          <span className="wave-ring absolute inset-0 rounded-full border border-white/35" />
         </span>
       ))}
     </div>

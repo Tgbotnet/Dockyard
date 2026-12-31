@@ -1,7 +1,8 @@
 import type { FastifyInstance } from 'fastify';
 import { query } from '../db.js';
 import { docker, getSystemDiskUsage, pruneDockerJunk } from '../lib/docker.js';
-import { getDoctorStatus, runDockerDoctor } from '../lib/doctor.js';
+import { getDoctorStatus, runDoctorAction, runDockerDoctor, type DoctorActionType } from '../lib/doctor.js';
+import { getActiveDeployCount } from '../lib/deploy.js';
 import { computeContainerStats } from '../lib/metrics.js';
 import { recordAudit } from '../lib/audit.js';
 import { TEMPLATES } from './templates.js';
@@ -340,7 +341,12 @@ export async function insightRoutes(app: FastifyInstance) {
   });
 
   // Safe prune of dangling & unused Docker images, build cache, old build logs (>10d), and old metrics (>24h).
-  app.post('/api/system/prune', async () => {
+  app.post('/api/system/prune', async (_req, reply) => {
+    if (getActiveDeployCount() > 0) {
+      return reply.code(409).send({
+        error: `Cannot prune build cache while ${getActiveDeployCount()} deployment(s) are active.`,
+      });
+    }
     const dockerPrune = await pruneDockerJunk({ unusedAge: '0', includeBuildCache: true });
     const logRes = await query(
       `DELETE FROM build_logs WHERE created_at < now() - interval '10 days' RETURNING id`
@@ -372,13 +378,34 @@ export async function insightRoutes(app: FastifyInstance) {
     };
   });
 
-  // Docker Doctor mini repair agent status & recent repairs.
+  // Docker Doctor health score, live checks, system snapshot, warnings & recent repairs.
   app.get('/api/system/doctor', async () => {
     return getDoctorStatus();
   });
 
-  // Trigger an immediate Docker Doctor scan + safe terminal/Docker-level repairs.
+  // Trigger an immediate Docker Doctor scan + safe Docker-level repairs.
   app.post('/api/system/doctor/run', async () => {
     return runDockerDoctor('manual');
+  });
+
+  const VALID_DOCTOR_ACTIONS = new Set<DoctorActionType>([
+    'scan',
+    'prune_junk',
+    'clean_temps',
+    'clean_containers',
+    'repair_networks',
+    'unstick_deployments',
+  ]);
+
+  // Run a single targeted one-click repair action from the Dockyard Doctor UI.
+  app.post('/api/system/doctor/action', async (req, reply) => {
+    const body = (req.body || {}) as { action?: string };
+    const action = String(body.action || '') as DoctorActionType;
+    if (!VALID_DOCTOR_ACTIONS.has(action)) {
+      return reply.code(400).send({
+        error: `Invalid action. Allowed: ${Array.from(VALID_DOCTOR_ACTIONS).join(', ')}`,
+      });
+    }
+    return runDoctorAction(action);
   });
 }

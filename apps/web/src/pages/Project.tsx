@@ -87,17 +87,17 @@ function ServiceNode({ data }: NodeProps<Node<ServiceNodeData>>) {
 
   return (
     <div
-      className={`node-card group relative w-[278px] rounded-[16px] border bg-[#141417]/92 px-4 py-3.5 text-left shadow-[0_16px_38px_rgba(0,0,0,0.6),inset_0_1px_0_rgba(255,255,255,0.06)] backdrop-blur-xl transition-all duration-200 ${
+      className={`node-card group relative w-[282px] rounded-[18px] border bg-gradient-to-b from-[#1a1a1f]/95 to-[#111114]/95 px-4 py-3.5 text-left backdrop-blur-2xl transition-all duration-300 ${
         selected
-          ? 'border-white/90 shadow-[0_0_0_1px_rgba(255,255,255,0.45),0_22px_54px_rgba(255,255,255,0.12)]'
-          : 'border-ink-700 hover:-translate-y-[2px] hover:border-ink-600 hover:shadow-[0_20px_48px_rgba(0,0,0,0.65),inset_0_1px_0_rgba(255,255,255,0.1)]'
+          ? 'border-white/90 shadow-[0_0_0_1px_rgba(255,255,255,0.45),0_26px_62px_rgba(255,255,255,0.12),inset_0_1px_0_rgba(255,255,255,0.28)]'
+          : 'border-white/[0.11] shadow-[0_18px_44px_rgba(0,0,0,0.66),inset_0_1px_0_rgba(255,255,255,0.1)] hover:-translate-y-[3px] hover:border-white/25 hover:shadow-[0_26px_58px_rgba(0,0,0,0.74),inset_0_1px_0_rgba(255,255,255,0.18)]'
       }`}
     >
       <Handle type="target" position={Position.Left} className="!-left-[5px]" />
       <Handle type="target" position={Position.Top} className="!-top-[5px]" />
 
       {/* Hover quick actions */}
-      <div className="pointer-events-none absolute -top-9 right-1 flex items-center gap-0.5 rounded-[9px] border border-ink-700 bg-ink-900/95 p-0.5 opacity-0 shadow-xl backdrop-blur transition group-hover:pointer-events-auto group-hover:opacity-100">
+      <div className="pointer-events-none absolute -top-10 right-1 flex translate-y-1.5 items-center gap-0.5 rounded-[10px] border border-white/15 bg-ink-900/95 p-0.5 opacity-0 shadow-2xl backdrop-blur-xl transition-all duration-200 group-hover:pointer-events-auto group-hover:translate-y-0 group-hover:opacity-100">
         {domain && (
           <a
             href={`https://${domain}`}
@@ -105,7 +105,7 @@ function ServiceNode({ data }: NodeProps<Node<ServiceNodeData>>) {
             rel="noreferrer"
             onClick={(e) => e.stopPropagation()}
             title="Open public domain"
-            className="flex h-7 w-7 items-center justify-center rounded-[6px] text-ink-300 hover:bg-ink-800 hover:text-ink-100"
+            className="flex h-7 w-7 items-center justify-center rounded-[7px] text-ink-300 transition hover:bg-white/10 hover:text-white"
           >
             <ExternalLink className="h-3.5 w-3.5" />
           </a>
@@ -116,7 +116,7 @@ function ServiceNode({ data }: NodeProps<Node<ServiceNodeData>>) {
             onQuickAction(svc.id, 'logs');
           }}
           title="View logs"
-          className="flex h-7 w-7 items-center justify-center rounded-[6px] text-ink-300 hover:bg-ink-800 hover:text-info-300"
+          className="flex h-7 w-7 items-center justify-center rounded-[7px] text-ink-300 transition hover:bg-white/10 hover:text-info-300"
         >
           <Activity className="h-3.5 w-3.5" />
         </button>
@@ -126,7 +126,7 @@ function ServiceNode({ data }: NodeProps<Node<ServiceNodeData>>) {
             onQuickAction(svc.id, 'terminal');
           }}
           title="Open shell"
-          className="flex h-7 w-7 items-center justify-center rounded-[6px] text-ink-300 hover:bg-ink-800 hover:text-brand-300"
+          className="flex h-7 w-7 items-center justify-center rounded-[7px] text-ink-300 transition hover:bg-white/10 hover:text-white"
         >
           <Terminal className="h-3.5 w-3.5" />
         </button>
@@ -136,7 +136,7 @@ function ServiceNode({ data }: NodeProps<Node<ServiceNodeData>>) {
             onQuickAction(svc.id, 'redeploy');
           }}
           title="Redeploy"
-          className="flex h-7 w-7 items-center justify-center rounded-[6px] text-ink-300 hover:bg-ink-800 hover:text-ok-300"
+          className="flex h-7 w-7 items-center justify-center rounded-[7px] text-ink-300 transition hover:bg-white/10 hover:text-ok-300"
         >
           <Play className="h-3.5 w-3.5" />
         </button>
@@ -147,7 +147,7 @@ function ServiceNode({ data }: NodeProps<Node<ServiceNodeData>>) {
               onQuickAction(svc.id, 'stop');
             }}
             title="Stop"
-            className="flex h-7 w-7 items-center justify-center rounded-[6px] text-ink-300 hover:bg-ink-800 hover:text-err-300"
+            className="flex h-7 w-7 items-center justify-center rounded-[7px] text-ink-300 transition hover:bg-white/10 hover:text-err-300"
           >
             <Square className="h-3 w-3" />
           </button>
@@ -156,12 +156,12 @@ function ServiceNode({ data }: NodeProps<Node<ServiceNodeData>>) {
 
       <div className="flex items-start gap-3">
         <span
-          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border ${
+          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-[11px] border shadow-[inset_0_1px_0_rgba(255,255,255,0.12)] transition-transform duration-200 group-hover:scale-105 ${
             isDb
-              ? 'border-info-950 bg-info-950/70 text-info-300'
+              ? 'border-info-400/20 bg-info-950/80 text-info-300'
               : svc.source_type === 'repo'
-                ? 'border-brand-100 bg-brand-50/70 text-brand-300'
-                : 'border-ok-900 bg-ok-950/70 text-ok-300'
+                ? 'border-white/15 bg-white/[0.06] text-white'
+                : 'border-ok-400/20 bg-ok-950/80 text-ok-300'
           }`}
         >
           {isDb ? (
@@ -173,17 +173,23 @@ function ServiceNode({ data }: NodeProps<Node<ServiceNodeData>>) {
           )}
         </span>
         <div className="min-w-0 flex-1">
-          <div className="truncate font-display text-[14.5px] font-semibold tracking-[-0.01em] text-ink-100">
+          <div className="truncate font-display text-[15px] font-semibold tracking-[-0.02em] text-white">
             {svc.name}
           </div>
-          <div className="mt-0.5 truncate font-mono text-[11px] text-ink-500">{subline}</div>
+          <div className="mt-0.5 truncate font-mono text-[10.5px] text-ink-500">{subline}</div>
         </div>
       </div>
 
       <div className="mt-3 flex items-center justify-between gap-2 text-[11.5px]">
-        <span className={`flex items-center gap-1.5 font-medium ${st.text}`}>
+        <span className={`flex items-center gap-2 font-medium ${st.text}`}>
           <span
-            className={`h-2 w-2 rounded-full ${st.dot} ${isBuilding ? 'animate-breathe' : ''}`}
+            className={`h-2 w-2 rounded-full ${st.dot} ${
+              status === 'active'
+                ? 'status-beacon text-ok-400'
+                : isBuilding
+                  ? 'animate-breathe'
+                  : ''
+            }`}
           />
           {age ? `${timeAgo(age)}` : st.label}
           <span className="font-normal text-ink-500">
