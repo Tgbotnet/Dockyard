@@ -102,7 +102,7 @@ export default function GlobalBackdrop() {
           const dxN = (gx - cx) * invRx;
           const dist2 = dxN * dxN + dyN2;
           const vig = dist2 < 0.25 ? 1 : Math.max(0.22, 1 - (dist2 - 0.25) * 0.72);
-          ctx.fillStyle = `rgba(255,255,255,${(0.16 * vig).toFixed(3)})`;
+          ctx.fillStyle = `rgba(156,178,158,${(0.18 * vig).toFixed(3)})`;
           ctx.beginPath();
           ctx.arc(gx, gy, 1.05, 0, Math.PI * 2);
           ctx.fill();
@@ -192,7 +192,8 @@ export default function GlobalBackdrop() {
           let dx = swellB * 0.72;
           let dy = flow * 1.15;
           let radius = 0.98 + flow * 0.14;
-          let alpha = (0.125 + flow * 0.032) * vig;
+          let alpha = (0.145 + flow * 0.036) * vig;
+          let crestMix = Math.max(0, flow * 0.35);
 
           // 2. Whisper-soft liquid cursor/drag wake
           if (pointerActive) {
@@ -209,7 +210,8 @@ export default function GlobalBackdrop() {
               dx += pdx * invD * push;
               dy += pdy * invD * push - smooth * 0.7;
               radius += smooth * 0.36;
-              alpha += smooth * 0.13;
+              alpha += smooth * 0.16;
+              crestMix = Math.min(1, crestMix + smooth * 0.95);
             }
           }
 
@@ -241,17 +243,22 @@ export default function GlobalBackdrop() {
               dx += rdx * invRd * push;
               dy += rdy * invRd * push - lift * packet * 1.65;
               radius += lift * packet * 1.38;
-              alpha += lift * packet * 0.56;
+              alpha += lift * packet * 0.58;
+              crestMix = Math.min(1, crestMix + lift * packet * 1.15);
             }
           }
 
-          if (alpha > 0.88) alpha = 0.88;
+          if (alpha > 0.9) alpha = 0.9;
           else if (alpha < 0.03) continue;
 
           if (radius < 0.55) radius = 0.55;
           else if (radius > 2.95) radius = 2.95;
 
-          ctx.fillStyle = `rgba(255,255,255,${alpha.toFixed(3)})`;
+          // Blend Wada #69 Warm Gray (156,178,158) -> luminous Warm Gray (206,220,207) on crests
+          const rr = Math.round(156 + (206 - 156) * crestMix);
+          const gg = Math.round(178 + (220 - 178) * crestMix);
+          const bb = Math.round(158 + (207 - 158) * crestMix);
+          ctx.fillStyle = `rgba(${rr},${gg},${bb},${alpha.toFixed(3)})`;
           ctx.beginPath();
           ctx.arc(gx + dx, gy + dy, radius, 0, twoPi);
           ctx.fill();

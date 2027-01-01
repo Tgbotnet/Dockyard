@@ -36,15 +36,19 @@ export function MobileTopBar({
 
   return (
     <header
-      className="sticky top-0 z-20 flex shrink-0 items-center justify-between gap-2 border-b border-white/[0.07] bg-ink-950/65 px-4 py-3 backdrop-blur-2xl md:hidden"
-      style={{ paddingTop: 'max(12px, env(safe-area-inset-top))' }}
+      className="sticky top-0 z-20 flex shrink-0 items-center justify-between gap-2 border-b border-white/[0.08] bg-ink-950/72 pb-2.5 backdrop-blur-2xl md:hidden"
+      style={{
+        paddingTop: 'max(10px, env(safe-area-inset-top))',
+        paddingLeft: 'max(16px, env(safe-area-inset-left))',
+        paddingRight: 'max(16px, env(safe-area-inset-right))',
+      }}
     >
       <button
         onClick={() => navigate('/')}
-        className="flex min-w-0 items-center gap-2.5 text-left"
+        className="flex min-w-0 items-center gap-2.5 rounded-[10px] py-0.5 text-left"
       >
-        <Logo size={26} />
-        <span className="truncate font-display text-[17px] font-semibold tracking-[-0.02em] text-ink-100">
+        <Logo size={27} />
+        <span className="truncate font-display text-[17.5px] font-semibold tracking-[-0.025em] text-white">
           {title || 'Dockyard'}
         </span>
       </button>
@@ -54,19 +58,17 @@ export function MobileTopBar({
           onClick={() => navigate('/proxy')}
           aria-label="Network proxy"
           title="Network proxy"
-          className={`flex h-8 w-8 items-center justify-center rounded-full border transition ${
-            onProxy
-              ? 'border-white/50 bg-white/[0.16] text-white'
-              : 'border-white/15 bg-white/[0.08] text-ink-300 hover:text-white'
+          className={`ios-control flex h-9 w-9 items-center justify-center rounded-full ${
+            onProxy ? '!border-white/45 !bg-white/[0.18] text-white' : 'text-ink-300'
           }`}
         >
-          <Shield className="h-3.5 w-3.5" />
+          <Shield className="h-[15px] w-[15px]" />
         </button>
         <button
           onClick={() => void logout()}
           aria-label="Sign out"
           title="Sign out"
-          className="flex h-8 w-8 items-center justify-center rounded-full border border-white/15 bg-white/[0.08] text-[11.5px] font-semibold text-ink-100"
+          className="ios-control flex h-9 w-9 items-center justify-center rounded-full text-[12px] font-semibold text-white"
         >
           {initial}
         </button>
@@ -110,7 +112,7 @@ export default function Sidebar({
   return (
     <>
       {/* Desktop sidebar */}
-      <aside className="hidden h-full w-[252px] shrink-0 flex-col border-r border-white/[0.08] bg-gradient-to-b from-ink-950/85 to-[#070709]/88 backdrop-blur-2xl md:flex">
+      <aside className="hidden h-full w-[252px] shrink-0 flex-col border-r border-white/[0.08] bg-gradient-to-b from-ink-950/88 to-[#050705]/94 backdrop-blur-2xl md:flex">
         <div className="flex items-center justify-between gap-2 px-3.5 py-4">
           <button
             onClick={() => navigate('/')}
@@ -158,7 +160,7 @@ export default function Sidebar({
                 }`}
               >
                 {item.active && (
-                  <span className="absolute left-0 top-1/2 h-4 w-[3px] -translate-y-1/2 rounded-r-full bg-white shadow-[0_0_10px_rgba(255,255,255,0.8)]" />
+                  <span className="absolute left-0 top-1/2 h-4 w-[3px] -translate-y-1/2 rounded-r-full bg-[#9cb29e] shadow-[0_0_12px_rgba(156,178,158,0.8)]" />
                 )}
                 <Icon
                   className={`h-4 w-4 transition-transform duration-200 group-hover:scale-105 ${

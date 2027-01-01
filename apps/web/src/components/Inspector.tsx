@@ -36,6 +36,7 @@ import { parseEnvFile, serializeEnvFile } from '@railclone/shared';
 import { api, formatBytes, statusStyle, timeAgo } from '../api';
 import { Deployment, ServiceDetail } from '../types';
 import { useVisibilityPolling } from '../hooks/useVisibilityPolling';
+import { useSheetDrag } from '../hooks/useSheetDrag';
 import { useToast } from './Toast';
 import { ConfirmDialog } from './ConfirmDialog';
 import Sparkline from './Sparkline';
@@ -96,6 +97,7 @@ export default function Inspector({
   const [loadErr, setLoadErr] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
   const tabsRef = useRef<HTMLDivElement | null>(null);
+  const { grabberProps, sheetStyle } = useSheetDrag(onClose);
 
   useEffect(() => {
     const activeBtn = tabsRef.current?.querySelector<HTMLButtonElement>('[data-active="true"]');
@@ -164,37 +166,45 @@ export default function Inspector({
     <aside
       role="dialog"
       aria-label={detail ? `Service inspector: ${detail.name}` : 'Service inspector'}
-      className="animate-sheet-up md:animate-slide-in-right fixed inset-x-0 bottom-0 z-50 flex max-h-[90dvh] w-full flex-col rounded-t-[28px] border-t border-white/15 bg-[#0d0d10]/95 shadow-[0_-24px_70px_rgba(0,0,0,0.8)] backdrop-blur-2xl md:inset-x-auto md:right-0 md:top-0 md:h-full md:max-h-none md:w-[600px] md:rounded-none md:border-l md:border-t-0 md:border-ink-700 md:shadow-[-28px_0_70px_rgba(0,0,0,0.72)] lg:w-[640px]"
+      style={sheetStyle}
+      className="animate-sheet-up md:animate-slide-in-right ios-drawer fixed inset-x-0 bottom-0 z-50 flex max-h-[90dvh] w-full flex-col rounded-t-[28px] border-t border-white/15 md:inset-x-auto md:right-0 md:top-0 md:h-full md:max-h-none md:w-[600px] md:rounded-none md:border-l md:border-t-0 md:border-white/[0.1] lg:w-[648px]"
     >
-      {/* iOS Bottom Sheet Grab Handle (phone only) */}
-      <div className="flex justify-center pt-2.5 md:hidden">
-        <span className="h-1 w-10 rounded-full bg-white/25" />
+      {/* iOS Bottom Sheet Grab Handle (phone only, drag to dismiss) */}
+      <div
+        {...grabberProps}
+        className="flex shrink-0 cursor-grab justify-center pt-2.5 pb-1 active:cursor-grabbing md:hidden"
+      >
+        <span className="ios-grabber" />
       </div>
       {/* Header */}
-      <div className="shrink-0 border-b border-ink-700 px-4 pt-2.5 sm:px-5 md:pt-4">
+      <div className="shrink-0 border-b border-white/[0.08] px-4 pt-2 sm:px-5 md:pt-4">
         <div className="flex items-start justify-between gap-3">
           <div className="flex min-w-0 items-center gap-3">
-            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] border border-ink-700 bg-ink-850 text-brand-300">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px] border border-white/[0.14] bg-white/[0.06] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.14)]">
               {detail?.check_type === 'tcp' ? (
-                <Database className="h-5 w-5" />
+                <Database className="h-5 w-5 text-info-300" />
               ) : detail?.source_type === 'repo' ? (
-                <GitBranch className="h-5 w-5" />
+                <GitBranch className="h-5 w-5 text-white" />
               ) : (
-                <Box className="h-5 w-5" />
+                <Box className="h-5 w-5 text-ok-300" />
               )}
             </span>
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className="truncate font-display text-[19px] font-semibold leading-tight tracking-[-0.015em] text-ink-100">
+                <h2 className="truncate font-display text-[19.5px] font-semibold leading-tight tracking-[-0.02em] text-white">
                   {detail?.name || 'Loading…'}
                 </h2>
                 {detail && (
                   <span
-                    className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10.5px] font-medium ${st.bg} ${st.text} ${st.border}`}
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[10.5px] font-medium ${st.bg} ${st.text} ${st.border}`}
                   >
                     <span
                       className={`h-1.5 w-1.5 rounded-full ${st.dot} ${
-                        ['building', 'deploying', 'queued'].includes(status) ? 'animate-breathe' : ''
+                        ['building', 'deploying', 'queued'].includes(status)
+                          ? 'animate-breathe'
+                          : status === 'active'
+                            ? 'status-beacon text-ok-400'
+                            : ''
                       }`}
                     />
                     {st.label}
@@ -209,7 +219,7 @@ export default function Inspector({
           <button
             onClick={onClose}
             aria-label="Close inspector"
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] text-ink-400 hover:bg-ink-800 hover:text-ink-100"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-ink-400 transition hover:bg-white/[0.08] hover:text-white"
           >
             <X className="h-4 w-4" />
           </button>
@@ -233,7 +243,7 @@ export default function Inspector({
                   'Deployment queued'
                 )
               }
-              className="btn-primary btn-sheen inline-flex h-8 items-center gap-1.5 rounded-[9px] px-3 text-[12px] font-semibold text-ink-950 disabled:opacity-45"
+              className="btn-primary btn-sheen inline-flex h-8 items-center gap-1.5 rounded-[10px] px-3 text-[12px] font-semibold text-ink-950 disabled:opacity-45"
             >
               {busy === 'redeploy' ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -253,7 +263,7 @@ export default function Inspector({
                     'Deployment cancelled'
                   )
                 }
-                className="inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-err-400/35 bg-err-950 px-2.5 text-[12px] font-medium text-err-300 hover:bg-err-400/15 disabled:opacity-50"
+                className="ios-control-danger inline-flex h-8 items-center gap-1.5 rounded-[10px] px-2.5 text-[12px] font-medium disabled:opacity-50"
               >
                 <Ban className="h-3.5 w-3.5" /> Cancel
               </button>
@@ -268,7 +278,7 @@ export default function Inspector({
                   'Container restarted'
                 )
               }
-              className="inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-ink-700 bg-ink-850 px-2.5 text-[12px] text-ink-200 hover:bg-ink-800 disabled:opacity-40"
+              className="ios-control inline-flex h-8 items-center gap-1.5 rounded-[10px] px-2.5 text-[12px] font-medium text-ink-100 disabled:opacity-40"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${busy === 'restart' ? 'animate-spin' : ''}`} />
               Restart
@@ -283,7 +293,7 @@ export default function Inspector({
                   'Service stopped'
                 )
               }
-              className="inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-ink-700 bg-ink-850 px-2.5 text-[12px] text-ink-200 hover:bg-ink-800 disabled:opacity-40"
+              className="ios-control inline-flex h-8 items-center gap-1.5 rounded-[10px] px-2.5 text-[12px] font-medium text-ink-100 disabled:opacity-40"
             >
               <Square className="h-3 w-3" /> Stop
             </button>
@@ -296,7 +306,7 @@ export default function Inspector({
                     detail.activeDeployment ? 'runtime' : 'build'
                   )
                 }
-                className="inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-ink-700 bg-ink-850 px-2.5 text-[12px] text-ink-200 hover:bg-ink-800"
+                className="ios-control inline-flex h-8 items-center gap-1.5 rounded-[10px] px-2.5 text-[12px] font-medium text-ink-100"
               >
                 <Terminal className="h-3.5 w-3.5 text-info-300" /> Logs
               </button>
@@ -318,10 +328,10 @@ export default function Inspector({
                 data-active={active}
                 onClick={() => onTabChange(t.id)}
                 className={`tab-underline relative flex shrink-0 items-center gap-1.5 pb-2.5 pt-1 text-[12.5px] font-medium transition ${
-                  active ? 'text-ink-100' : 'text-ink-400 hover:text-ink-200'
+                  active ? 'text-white' : 'text-ink-400 hover:text-ink-200'
                 }`}
               >
-                <Icon className={`h-3.5 w-3.5 ${active ? 'text-brand-300' : 'text-ink-500'}`} />
+                <Icon className={`h-3.5 w-3.5 ${active ? 'text-white' : 'text-ink-500'}`} />
                 {t.label}
               </button>
             );
@@ -330,21 +340,21 @@ export default function Inspector({
       </div>
 
       {/* Body */}
-      <div className="flex-1 overflow-y-auto p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:p-5">
+      <div className="ios-scroll flex-1 overflow-y-auto p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:p-5">
         {loadErr && !detail ? (
-          <div className="rounded-[12px] border border-err-400/30 bg-err-950 p-4 text-[13px] text-err-300">
+          <div className="rounded-[14px] border border-err-400/30 bg-err-950/75 p-4 text-[13px] text-err-300">
             <div>{loadErr}</div>
             <button
               onClick={() => void load()}
-              className="mt-3 rounded-[8px] border border-err-400/30 px-3 py-1.5 text-[12px] hover:bg-err-400/15"
+              className="ios-control-danger mt-3 rounded-[9px] px-3 py-1.5 text-[12px] font-medium"
             >
               Retry
             </button>
           </div>
         ) : !detail ? (
           <div className="space-y-3">
-            <div className="skeleton h-20 rounded-[12px]" />
-            <div className="skeleton h-40 rounded-[12px]" />
+            <div className="skeleton h-20 rounded-[14px] border border-white/[0.07]" />
+            <div className="skeleton h-40 rounded-[14px] border border-white/[0.07]" />
           </div>
         ) : (
           <div key={tab} className="animate-fade-in">
@@ -479,7 +489,7 @@ function DeploymentsTab({
 
   if (detail.deployments.length === 0) {
     return (
-      <div className="rounded-[12px] border border-dashed border-ink-700 bg-ink-850/40 p-8 text-center">
+      <div className="rounded-[12px] border border-dashed border-white/[0.1] bg-white/[0.025] p-8 text-center">
         <History className="mx-auto h-7 w-7 text-ink-500" />
         <p className="mt-2.5 text-[13.5px] font-medium text-ink-200">No deployments yet</p>
         <p className="mt-1 text-[12px] text-ink-500">Click Redeploy above to trigger your first build.</p>
@@ -497,7 +507,7 @@ function DeploymentsTab({
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Filter history…"
-            className="h-8 w-full rounded-[8px] border border-ink-700 bg-ink-900 pl-7 pr-2 text-[11.5px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+            className="h-8 w-full rounded-[8px] border border-white/[0.1] bg-black/40 pl-7 pr-2 text-[11.5px] text-ink-100 placeholder-ink-500 focus:border-white/50"
           />
         </div>
         <div className="max-h-[420px] space-y-1 overflow-y-auto pr-0.5">
@@ -511,12 +521,12 @@ function DeploymentsTab({
                 onClick={() => setSelectedId(d.id)}
                 className={`relative w-full rounded-[9px] border px-3 py-2 text-left transition ${
                   active
-                    ? 'border-brand-400/45 bg-brand-50/40'
-                    : 'border-ink-700/70 bg-ink-850 hover:bg-ink-800'
+                    ? 'border-white/28 bg-white/[0.08] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)]'
+                    : 'border-white/[0.075] bg-ink-850 hover:bg-white/[0.07]'
                 }`}
               >
                 {active && (
-                  <span className="absolute left-0 top-2 bottom-2 w-[3px] rounded-r bg-brand-400" />
+                  <span className="absolute left-0 top-2 bottom-2 w-[3px] rounded-r bg-white" />
                 )}
                 <div className="flex items-center justify-between gap-1.5">
                   <span className="flex items-center gap-1.5">
@@ -542,7 +552,7 @@ function DeploymentsTab({
 
       {/* Right detail pane */}
       {selected && (
-        <div className="rounded-[12px] border border-ink-700 bg-ink-850 p-4">
+        <div className="rounded-[12px] border border-white/[0.095] bg-white/[0.038] p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <span
@@ -572,14 +582,14 @@ function DeploymentsTab({
               ['Started', selected.started_at ? new Date(selected.started_at).toLocaleString() : '—'],
               ['Finished', selected.finished_at ? new Date(selected.finished_at).toLocaleString() : '—'],
             ].map(([k, v]) => (
-              <div key={k} className="grid grid-cols-[80px_1fr] gap-2 border-t border-ink-700/50 pt-2">
+              <div key={k} className="grid grid-cols-[80px_1fr] gap-2 border-t border-white/[0.1]/50 pt-2">
                 <dt className="text-ink-500">{k}</dt>
                 <dd className="break-all font-mono text-[11.5px] text-ink-200">{v}</dd>
               </div>
             ))}
           </dl>
 
-          <div className="mt-4 flex flex-wrap gap-2 border-t border-ink-700 pt-3.5">
+          <div className="mt-4 flex flex-wrap gap-2 border-t border-white/[0.1] pt-3.5">
             <button
               onClick={() => onOpenLogs(selected.id, 'build')}
               className="btn-primary inline-flex h-8 items-center gap-1.5 rounded-[9px] px-3 text-[12px] font-semibold text-ink-950"
@@ -589,7 +599,7 @@ function DeploymentsTab({
             {selected.status === 'active' && (
               <button
                 onClick={() => onOpenLogs(selected.id, 'runtime')}
-                className="inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-ink-700 bg-ink-800 px-3 text-[12px] text-ink-200 hover:bg-ink-750"
+                className="inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-white/[0.11] bg-white/[0.06] px-3 text-[12px] text-ink-200 hover:bg-white/[0.1]"
               >
                 <Activity className="h-3.5 w-3.5 text-ok-400" /> Runtime logs
               </button>
@@ -607,7 +617,7 @@ function DeploymentsTab({
               <button
                 disabled={busy}
                 onClick={() => void rollback(selected)}
-                className="inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-brand-400/40 bg-brand-50 px-3 text-[12px] text-brand-300 hover:bg-brand-100 disabled:opacity-40"
+                className="inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-white/25 bg-white/[0.08] px-3 text-[12px] text-white hover:bg-white/[0.14] disabled:opacity-40"
               >
                 <RotateCcw className="h-3.5 w-3.5" /> Rollback here
               </button>
@@ -616,7 +626,7 @@ function DeploymentsTab({
               <button
                 disabled={busy}
                 onClick={() => setDeleteTarget(selected)}
-                className="ml-auto inline-flex h-8 items-center gap-1 rounded-[8px] border border-ink-700 bg-ink-800 px-2.5 text-[12px] text-ink-400 hover:border-err-400/40 hover:text-err-300"
+                className="ml-auto inline-flex h-8 items-center gap-1 rounded-[8px] border border-white/[0.11] bg-white/[0.06] px-2.5 text-[12px] text-ink-400 hover:border-err-400/40 hover:text-err-300"
               >
                 <Trash2 className="h-3.5 w-3.5" />
               </button>
@@ -751,7 +761,7 @@ function VariablesTab({ serviceId, environmentId }: { serviceId: string; environ
     <div className="space-y-5">
       {/* Mode switcher + Import/Export */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex rounded-[9px] border border-ink-700 bg-ink-950 p-0.5 text-[11.5px]">
+        <div className="flex rounded-[9px] border border-white/[0.1] bg-black/50 p-0.5 text-[11.5px]">
           {(
             [
               ['kv', 'Key / Value'],
@@ -774,7 +784,7 @@ function VariablesTab({ serviceId, environmentId }: { serviceId: string; environ
         <div className="flex items-center gap-1.5">
           <label
             title="Import .env file"
-            className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-[8px] border border-ink-700 bg-ink-850 px-2.5 text-[11.5px] text-ink-300 hover:bg-ink-800"
+            className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-[8px] border border-white/[0.095] bg-white/[0.038] px-2.5 text-[11.5px] text-ink-300 hover:bg-white/[0.07]"
           >
             <Upload className="h-3 w-3" /> Import
             <input
@@ -804,7 +814,7 @@ function VariablesTab({ serviceId, environmentId }: { serviceId: string; environ
               a.download = `service-${serviceId.slice(0, 6)}.env`;
               a.click();
             }}
-            className="inline-flex h-8 items-center gap-1 rounded-[8px] border border-ink-700 bg-ink-850 px-2.5 text-[11.5px] text-ink-300 hover:bg-ink-800"
+            className="inline-flex h-8 items-center gap-1 rounded-[8px] border border-white/[0.095] bg-white/[0.038] px-2.5 text-[11.5px] text-ink-300 hover:bg-white/[0.07]"
           >
             <Download className="h-3 w-3" /> Export
           </button>
@@ -820,7 +830,7 @@ function VariablesTab({ serviceId, environmentId }: { serviceId: string; environ
               key={ref}
               type="button"
               onClick={() => void copySafe(`\${{${ref}}}`, toast, `Copied \${{${ref}}}`)}
-              className="rounded-[5px] border border-ink-700 bg-ink-850 px-1.5 py-0.5 font-mono text-brand-300 hover:border-brand-400/50"
+              className="rounded-[5px] border border-white/[0.095] bg-white/[0.038] px-1.5 py-0.5 font-mono text-white hover:border-white/30"
             >
               {`\${{${ref}}}`}
             </button>
@@ -842,7 +852,7 @@ function VariablesTab({ serviceId, environmentId }: { serviceId: string; environ
                       setRows((prev) => prev.map((x) => (x.uid === r.uid ? { ...x, key: e.target.value } : x)))
                     }
                     placeholder="KEY_NAME"
-                    className="h-9 rounded-[8px] border border-ink-700 bg-ink-850 px-2.5 font-mono text-[12px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+                    className="h-9 rounded-[8px] border border-white/[0.095] bg-white/[0.038] px-2.5 font-mono text-[12px] text-ink-100 placeholder-ink-500 focus:border-white/50"
                   />
                   <div className="relative">
                     <input
@@ -852,7 +862,7 @@ function VariablesTab({ serviceId, environmentId }: { serviceId: string; environ
                         setRows((prev) => prev.map((x) => (x.uid === r.uid ? { ...x, value: e.target.value } : x)))
                       }
                       placeholder="value"
-                      className="h-9 w-full rounded-[8px] border border-ink-700 bg-ink-850 pl-2.5 pr-14 font-mono text-[12px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+                      className="h-9 w-full rounded-[8px] border border-white/[0.095] bg-white/[0.038] pl-2.5 pr-14 font-mono text-[12px] text-ink-100 placeholder-ink-500 focus:border-white/50"
                     />
                     <div className="absolute right-1.5 top-1/2 flex -translate-y-1/2 gap-0.5">
                       <button
@@ -884,7 +894,7 @@ function VariablesTab({ serviceId, environmentId }: { serviceId: string; environ
                       });
                     }}
                     aria-label="Remove variable"
-                    className="flex h-9 w-9 items-center justify-center rounded-[8px] border border-ink-700 bg-ink-850 text-ink-500 hover:border-err-400/40 hover:text-err-300"
+                    className="flex h-9 w-9 items-center justify-center rounded-[8px] border border-white/[0.095] bg-white/[0.038] text-ink-500 hover:border-err-400/40 hover:text-err-300"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
@@ -896,7 +906,7 @@ function VariablesTab({ serviceId, environmentId }: { serviceId: string; environ
           <button
             type="button"
             onClick={() => setRows((prev) => [...prev, { uid: nextUid.current++, key: '', value: '' }])}
-            className="inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-dashed border-ink-700 px-3 text-[12px] text-ink-300 hover:border-brand-400/50 hover:text-ink-100"
+            className="inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-dashed border-white/[0.1] px-3 text-[12px] text-ink-300 hover:border-white/30 hover:text-ink-100"
           >
             <Plus className="h-3.5 w-3.5" /> Add variable
           </button>
@@ -909,12 +919,12 @@ function VariablesTab({ serviceId, environmentId }: { serviceId: string; environ
           onChange={(e) => setRaw(e.target.value)}
           rows={12}
           placeholder={'FOO=bar\nDATABASE_URL=${{postgres.DATABASE_URL}}'}
-          className="w-full rounded-[10px] border border-ink-700 bg-ink-950 p-3 font-mono text-[12px] leading-relaxed text-ink-100 placeholder-ink-500 focus:border-brand-400"
+          className="w-full rounded-[10px] border border-white/[0.1] bg-black/50 p-3 font-mono text-[12px] leading-relaxed text-ink-100 placeholder-ink-500 focus:border-white/50"
         />
       )}
 
       {mode === 'resolved' && (
-        <div className="space-y-1.5 rounded-[12px] border border-ink-700 bg-ink-850 p-3">
+        <div className="space-y-1.5 rounded-[12px] border border-white/[0.095] bg-white/[0.038] p-3">
           {Object.entries(resolved).length === 0 ? (
             <p className="py-4 text-center text-[12px] text-ink-500">No resolved variables.</p>
           ) : (
@@ -923,9 +933,9 @@ function VariablesTab({ serviceId, environmentId }: { serviceId: string; environ
               .map(([k, v]) => (
                 <div
                   key={k}
-                  className="grid grid-cols-[1fr_1.4fr_auto] items-center gap-2 border-b border-ink-700/50 py-1.5 font-mono text-[11.5px] last:border-0"
+                  className="grid grid-cols-[1fr_1.4fr_auto] items-center gap-2 border-b border-white/[0.1]/50 py-1.5 font-mono text-[11.5px] last:border-0"
                 >
-                  <span className="truncate text-brand-300">{k}</span>
+                  <span className="truncate text-white">{k}</span>
                   <span className="truncate text-ink-200">{v}</span>
                   <button
                     onClick={() => void copySafe(v, toast, `Copied ${k}`)}
@@ -940,7 +950,7 @@ function VariablesTab({ serviceId, environmentId }: { serviceId: string; environ
       )}
 
       {mode !== 'resolved' && (
-        <div className="sticky bottom-0 flex items-center justify-between rounded-[11px] border border-ink-700 bg-ink-900/95 px-3.5 py-2.5 backdrop-blur">
+        <div className="sticky bottom-0 flex items-center justify-between rounded-[11px] border border-white/[0.1] bg-black/40/95 px-3.5 py-2.5 backdrop-blur">
           <span className={`text-[11.5px] ${dirty ? 'text-warn-300' : 'text-ink-500'}`}>
             {dirty ? 'Unsaved service variables' : 'Up to date'}
           </span>
@@ -956,7 +966,7 @@ function VariablesTab({ serviceId, environmentId }: { serviceId: string; environ
       )}
 
       {/* Shared variables section */}
-      <div className="border-t border-ink-700 pt-5">
+      <div className="border-t border-white/[0.1] pt-5">
         <div className="mb-2.5 flex items-center justify-between">
           <div>
             <h3 className="text-[13px] font-semibold text-ink-100">Shared environment variables</h3>
@@ -965,7 +975,7 @@ function VariablesTab({ serviceId, environmentId }: { serviceId: string; environ
           <button
             disabled={saving || !sharedDirty}
             onClick={() => void saveSharedVars()}
-            className="inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-ink-700 bg-ink-800 px-3 text-[11.5px] font-medium text-ink-100 hover:bg-ink-750 disabled:opacity-40"
+            className="inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-white/[0.11] bg-white/[0.06] px-3 text-[11.5px] font-medium text-ink-100 hover:bg-white/[0.1] disabled:opacity-40"
           >
             <Save className="h-3 w-3" /> Save shared
           </button>
@@ -981,7 +991,7 @@ function VariablesTab({ serviceId, environmentId }: { serviceId: string; environ
                     setSharedRows((prev) => prev.map((x) => (x.uid === r.uid ? { ...x, key: e.target.value } : x)))
                   }
                   placeholder="SHARED_KEY"
-                  className="h-8 rounded-[8px] border border-ink-700 bg-ink-850 px-2.5 font-mono text-[11.5px] text-ink-100 focus:border-brand-400"
+                  className="h-8 rounded-[8px] border border-white/[0.095] bg-white/[0.038] px-2.5 font-mono text-[11.5px] text-ink-100 focus:border-white/50"
                 />
                 <div className="relative">
                   <input
@@ -991,7 +1001,7 @@ function VariablesTab({ serviceId, environmentId }: { serviceId: string; environ
                       setSharedRows((prev) => prev.map((x) => (x.uid === r.uid ? { ...x, value: e.target.value } : x)))
                     }
                     placeholder="value"
-                    className="h-8 w-full rounded-[8px] border border-ink-700 bg-ink-850 pl-2.5 pr-8 font-mono text-[11.5px] text-ink-100 focus:border-brand-400"
+                    className="h-8 w-full rounded-[8px] border border-white/[0.095] bg-white/[0.038] pl-2.5 pr-8 font-mono text-[11.5px] text-ink-100 focus:border-white/50"
                   />
                   <button
                     type="button"
@@ -1004,7 +1014,7 @@ function VariablesTab({ serviceId, environmentId }: { serviceId: string; environ
                 <button
                   type="button"
                   onClick={() => setSharedRows((prev) => prev.filter((x) => x.uid !== r.uid))}
-                  className="flex h-8 w-8 items-center justify-center rounded-[8px] border border-ink-700 bg-ink-850 text-ink-500 hover:text-err-300"
+                  className="flex h-8 w-8 items-center justify-center rounded-[8px] border border-white/[0.095] bg-white/[0.038] text-ink-500 hover:text-err-300"
                 >
                   <Trash2 className="h-3 w-3" />
                 </button>
@@ -1014,7 +1024,7 @@ function VariablesTab({ serviceId, environmentId }: { serviceId: string; environ
           <button
             type="button"
             onClick={() => setSharedRows((prev) => [...prev, { uid: nextUid.current++, key: '', value: '' }])}
-            className="inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-dashed border-ink-700 px-3 text-[11.5px] text-ink-400 hover:border-brand-400/50 hover:text-ink-100"
+            className="inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-dashed border-white/[0.1] px-3 text-[11.5px] text-ink-400 hover:border-white/30 hover:text-ink-100"
           >
             <Plus className="h-3 w-3" /> Add shared variable
           </button>
@@ -1104,7 +1114,7 @@ function MetricsTab({
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex rounded-[8px] border border-ink-700 bg-ink-950 p-0.5 text-[11px]">
+        <div className="flex rounded-[8px] border border-white/[0.1] bg-black/50 p-0.5 text-[11px]">
           {(['live', '15m', '1h', '6h', '24h'] as const).map((r) => (
             <button
               key={r}
@@ -1129,7 +1139,7 @@ function MetricsTab({
       )}
 
       {samples.length === 0 && !err ? (
-        <div className="rounded-[12px] border border-dashed border-ink-700 py-10 text-center text-[12.5px] text-ink-500">
+        <div className="rounded-[12px] border border-dashed border-white/[0.1] py-10 text-center text-[12.5px] text-ink-500">
           {range === 'live'
             ? 'Collecting live container stats…'
             : 'No historical samples stored for this range yet (collector runs every 30s).'}
@@ -1138,7 +1148,7 @@ function MetricsTab({
         <div className="grid grid-cols-1 gap-3">
           <Sparkline
             label="CPU Usage"
-            color="#ffffff"
+            color="#eef2ee"
             values={samples.map((s) => s.cpu)}
             valueText={`${(last?.cpu || 0).toFixed(2)}%`}
             subText={configuredCpu ? `limit ${configuredCpu} vCPU` : 'no limit'}
@@ -1147,7 +1157,7 @@ function MetricsTab({
           />
           <Sparkline
             label="Memory Working Set"
-            color="#d4d4dc"
+            color="#cad6cb"
             values={samples.map((s) => s.memUsed)}
             valueText={formatBytes(last?.memUsed)}
             subText={memCap > 0 ? `of ${formatBytes(memCap)}` : ''}
@@ -1157,7 +1167,7 @@ function MetricsTab({
           <div className="grid grid-cols-1 gap-3 min-[420px]:grid-cols-2">
             <Sparkline
               label="Network RX"
-              color="#a6a6b2"
+              color="#9cb29e"
               height={68}
               values={samples.map((s) => s.netRx)}
               valueText={formatBytes(last?.netRx)}
@@ -1165,7 +1175,7 @@ function MetricsTab({
             />
             <Sparkline
               label="Network TX"
-              color="#787885"
+              color="#7c8d7e"
               height={68}
               values={samples.map((s) => s.netTx)}
               valueText={formatBytes(last?.netTx)}
@@ -1480,13 +1490,13 @@ function SettingsTab({
   return (
     <div className="space-y-5 pb-4">
       {/* General & Source */}
-      <section className="space-y-3 rounded-[12px] border border-ink-700 bg-ink-850 p-4">
+      <section className="space-y-3 rounded-[12px] border border-white/[0.095] bg-white/[0.038] p-4">
         <div className="flex items-center justify-between">
           <h3 className="text-[13px] font-semibold text-ink-100">Source &amp; Runtime</h3>
           <button
             type="button"
             onClick={() => void cloneService()}
-            className="inline-flex h-7 items-center gap-1 rounded-[7px] border border-ink-700 bg-ink-800 px-2.5 text-[11px] text-ink-300 hover:text-ink-100"
+            className="inline-flex h-7 items-center gap-1 rounded-[7px] border border-white/[0.11] bg-white/[0.06] px-2.5 text-[11px] text-ink-300 hover:text-ink-100"
           >
             <Copy className="h-3 w-3" /> Clone service
           </button>
@@ -1498,7 +1508,7 @@ function SettingsTab({
             <input
               value={form.name}
               onChange={(e) => setForm({ ...form, name: e.target.value })}
-              className="h-9 w-full rounded-[8px] border border-ink-700 bg-ink-900 px-2.5 text-[12.5px] text-ink-100 focus:border-brand-400"
+              className="h-9 w-full rounded-[8px] border border-white/[0.1] bg-black/40 px-2.5 text-[12.5px] text-ink-100 focus:border-white/50"
             />
           </div>
           <div>
@@ -1541,7 +1551,7 @@ function SettingsTab({
                   }
                 }}
                 placeholder="No port"
-                className="h-9 min-w-0 flex-1 rounded-[8px] border border-ink-700 bg-ink-900 px-2.5 font-mono text-[12.5px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+                className="h-9 min-w-0 flex-1 rounded-[8px] border border-white/[0.1] bg-black/40 px-2.5 font-mono text-[12.5px] text-ink-100 placeholder-ink-500 focus:border-white/50"
               />
               <button
                 type="button"
@@ -1563,7 +1573,7 @@ function SettingsTab({
                 className={`h-9 shrink-0 rounded-[8px] border px-2.5 text-[11.5px] font-semibold transition ${
                   form.port && form.port === portDraft.trim()
                     ? 'border-ok-400/50 bg-ok-950/70 text-ok-300'
-                    : 'border-ink-700 bg-ink-800 text-ink-200 hover:bg-ink-750 hover:text-ink-100'
+                    : 'border-white/[0.11] bg-white/[0.06] text-ink-200 hover:bg-white/[0.1] hover:text-ink-100'
                 }`}
               >
                 {form.port && form.port === portDraft.trim() ? 'OK ✓' : 'OK'}
@@ -1577,7 +1587,7 @@ function SettingsTab({
                     setPortDraft('');
                     setForm({ ...form, port: '' });
                   }}
-                  className="flex h-9 w-8 shrink-0 items-center justify-center rounded-[8px] border border-ink-700 bg-ink-900 text-ink-500 hover:border-err-400/40 hover:text-err-300"
+                  className="flex h-9 w-8 shrink-0 items-center justify-center rounded-[8px] border border-white/[0.1] bg-black/40 text-ink-500 hover:border-err-400/40 hover:text-err-300"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
@@ -1596,7 +1606,7 @@ function SettingsTab({
               <input
                 value={form.repoUrl}
                 onChange={(e) => setForm({ ...form, repoUrl: e.target.value })}
-                className="h-9 w-full rounded-[8px] border border-ink-700 bg-ink-900 px-2.5 font-mono text-[12px] text-ink-100 focus:border-brand-400"
+                className="h-9 w-full rounded-[8px] border border-white/[0.1] bg-black/40 px-2.5 font-mono text-[12px] text-ink-100 focus:border-white/50"
               />
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -1605,7 +1615,7 @@ function SettingsTab({
                 <input
                   value={form.branch}
                   onChange={(e) => setForm({ ...form, branch: e.target.value })}
-                  className="h-9 w-full rounded-[8px] border border-ink-700 bg-ink-900 px-2.5 text-[12.5px] text-ink-100 focus:border-brand-400"
+                  className="h-9 w-full rounded-[8px] border border-white/[0.1] bg-black/40 px-2.5 text-[12.5px] text-ink-100 focus:border-white/50"
                 />
               </div>
               <div>
@@ -1614,7 +1624,7 @@ function SettingsTab({
                   value={form.dockerfilePath}
                   onChange={(e) => setForm({ ...form, dockerfilePath: e.target.value })}
                   placeholder="auto-detect"
-                  className="h-9 w-full rounded-[8px] border border-ink-700 bg-ink-900 px-2.5 font-mono text-[12px] text-ink-100 focus:border-brand-400"
+                  className="h-9 w-full rounded-[8px] border border-white/[0.1] bg-black/40 px-2.5 font-mono text-[12px] text-ink-100 focus:border-white/50"
                 />
               </div>
             </div>
@@ -1625,7 +1635,7 @@ function SettingsTab({
             <input
               value={form.image}
               onChange={(e) => setForm({ ...form, image: e.target.value })}
-              className="h-9 w-full rounded-[8px] border border-ink-700 bg-ink-900 px-2.5 font-mono text-[12px] text-ink-100 focus:border-brand-400"
+              className="h-9 w-full rounded-[8px] border border-white/[0.1] bg-black/40 px-2.5 font-mono text-[12px] text-ink-100 focus:border-white/50"
             />
           </div>
         )}
@@ -1637,7 +1647,7 @@ function SettingsTab({
               value={form.buildCommand}
               onChange={(e) => setForm({ ...form, buildCommand: e.target.value })}
               placeholder="default"
-              className="h-9 w-full rounded-[8px] border border-ink-700 bg-ink-900 px-2.5 font-mono text-[12px] text-ink-100 focus:border-brand-400"
+              className="h-9 w-full rounded-[8px] border border-white/[0.1] bg-black/40 px-2.5 font-mono text-[12px] text-ink-100 focus:border-white/50"
             />
           </div>
           <div>
@@ -1646,7 +1656,7 @@ function SettingsTab({
               value={form.startCommand}
               onChange={(e) => setForm({ ...form, startCommand: e.target.value })}
               placeholder="image default"
-              className="h-9 w-full rounded-[8px] border border-ink-700 bg-ink-900 px-2.5 font-mono text-[12px] text-ink-100 focus:border-brand-400"
+              className="h-9 w-full rounded-[8px] border border-white/[0.1] bg-black/40 px-2.5 font-mono text-[12px] text-ink-100 focus:border-white/50"
             />
           </div>
         </div>
@@ -1657,7 +1667,7 @@ function SettingsTab({
             <select
               value={form.checkType}
               onChange={(e) => setForm({ ...form, checkType: e.target.value as any })}
-              className="h-9 w-full rounded-[8px] border border-ink-700 bg-ink-900 px-2.5 text-[12px] text-ink-100"
+              className="h-9 w-full rounded-[8px] border border-white/[0.1] bg-black/40 px-2.5 text-[12px] text-ink-100"
             >
               <option value="http">HTTP</option>
               <option value="tcp">TCP</option>
@@ -1669,7 +1679,7 @@ function SettingsTab({
             <input
               value={form.healthcheckPath}
               onChange={(e) => setForm({ ...form, healthcheckPath: e.target.value })}
-              className="h-9 w-full rounded-[8px] border border-ink-700 bg-ink-900 px-2.5 font-mono text-[12px] text-ink-100 focus:border-brand-400"
+              className="h-9 w-full rounded-[8px] border border-white/[0.1] bg-black/40 px-2.5 font-mono text-[12px] text-ink-100 focus:border-white/50"
             />
           </div>
           <div>
@@ -1677,7 +1687,7 @@ function SettingsTab({
             <select
               value={form.restartPolicy}
               onChange={(e) => setForm({ ...form, restartPolicy: e.target.value as any })}
-              className="h-9 w-full rounded-[8px] border border-ink-700 bg-ink-900 px-2.5 text-[12px] text-ink-100"
+              className="h-9 w-full rounded-[8px] border border-white/[0.1] bg-black/40 px-2.5 text-[12px] text-ink-100"
             >
               <option value="unless-stopped">unless-stopped</option>
               <option value="always">always</option>
@@ -1694,7 +1704,7 @@ function SettingsTab({
               value={form.cpuLimit}
               onChange={(e) => setForm({ ...form, cpuLimit: e.target.value })}
               placeholder="e.g. 0.5 or 2"
-              className="h-9 w-full rounded-[8px] border border-ink-700 bg-ink-900 px-2.5 font-mono text-[12px] text-ink-100 focus:border-brand-400"
+              className="h-9 w-full rounded-[8px] border border-white/[0.1] bg-black/40 px-2.5 font-mono text-[12px] text-ink-100 focus:border-white/50"
             />
           </div>
           <div>
@@ -1703,7 +1713,7 @@ function SettingsTab({
               value={form.memoryLimit}
               onChange={(e) => setForm({ ...form, memoryLimit: e.target.value })}
               placeholder="e.g. 512"
-              className="h-9 w-full rounded-[8px] border border-ink-700 bg-ink-900 px-2.5 font-mono text-[12px] text-ink-100 focus:border-brand-400"
+              className="h-9 w-full rounded-[8px] border border-white/[0.1] bg-black/40 px-2.5 font-mono text-[12px] text-ink-100 focus:border-white/50"
             />
           </div>
         </div>
@@ -1714,7 +1724,7 @@ function SettingsTab({
               type="checkbox"
               checked={form.publicNetworking}
               onChange={(e) => setForm({ ...form, publicNetworking: e.target.checked })}
-              className="h-3.5 w-3.5 accent-brand-500"
+              className="h-3.5 w-3.5 accent-white"
             />
             Public networking (Traefik)
           </label>
@@ -1724,7 +1734,7 @@ function SettingsTab({
                 type="checkbox"
                 checked={form.autoDeploy}
                 onChange={(e) => setForm({ ...form, autoDeploy: e.target.checked })}
-                className="h-3.5 w-3.5 accent-brand-500"
+                className="h-3.5 w-3.5 accent-white"
               />
               Auto-deploy on webhook push
             </label>
@@ -1733,7 +1743,7 @@ function SettingsTab({
       </section>
 
       {/* Git / Docker Registry Credentials */}
-      <section className="space-y-3 rounded-[12px] border border-ink-700 bg-ink-850 p-4">
+      <section className="space-y-3 rounded-[12px] border border-white/[0.095] bg-white/[0.038] p-4">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-[13px] font-semibold text-ink-100">
             <KeyRound className="h-4 w-4 text-ink-300" />
@@ -1743,7 +1753,7 @@ function SettingsTab({
             className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${
               (detail.source_type === 'repo' ? detail.hasGitToken : detail.hasRegistryPassword)
                 ? 'border-ok-900 bg-ok-950 text-ok-300'
-                : 'border-ink-700 bg-ink-800 text-ink-400'
+                : 'border-white/[0.11] bg-white/[0.06] text-ink-400'
             }`}
           >
             {(detail.source_type === 'repo' ? detail.hasGitToken : detail.hasRegistryPassword)
@@ -1767,7 +1777,7 @@ function SettingsTab({
                   onChange={(e) => setForm({ ...form, gitUsername: e.target.value })}
                   placeholder="x-access-token / oauth2"
                   autoComplete="off"
-                  className="h-9 w-full rounded-[8px] border border-ink-700 bg-ink-900 px-2.5 text-[12px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+                  className="h-9 w-full rounded-[8px] border border-white/[0.1] bg-black/40 px-2.5 text-[12px] text-ink-100 placeholder-ink-500 focus:border-white/50"
                 />
               </div>
               <div>
@@ -1782,7 +1792,7 @@ function SettingsTab({
                     }}
                     placeholder={detail.hasGitToken ? 'Saved — enter new token to replace' : 'ghp_... / glpat-...'}
                     autoComplete="new-password"
-                    className="h-9 w-full rounded-[8px] border border-ink-700 bg-ink-900 pl-2.5 pr-9 font-mono text-[12px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+                    className="h-9 w-full rounded-[8px] border border-white/[0.1] bg-black/40 pl-2.5 pr-9 font-mono text-[12px] text-ink-100 placeholder-ink-500 focus:border-white/50"
                   />
                   <button
                     type="button"
@@ -1816,7 +1826,7 @@ function SettingsTab({
                 onChange={(e) => setForm({ ...form, registryServer: e.target.value })}
                 placeholder="Auto from image (e.g. ghcr.io)"
                 autoComplete="off"
-                className="h-9 w-full rounded-[8px] border border-ink-700 bg-ink-900 px-2.5 font-mono text-[12px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+                className="h-9 w-full rounded-[8px] border border-white/[0.1] bg-black/40 px-2.5 font-mono text-[12px] text-ink-100 placeholder-ink-500 focus:border-white/50"
               />
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -1827,7 +1837,7 @@ function SettingsTab({
                   onChange={(e) => setForm({ ...form, registryUsername: e.target.value })}
                   placeholder="docker / github username"
                   autoComplete="off"
-                  className="h-9 w-full rounded-[8px] border border-ink-700 bg-ink-900 px-2.5 text-[12px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+                  className="h-9 w-full rounded-[8px] border border-white/[0.1] bg-black/40 px-2.5 text-[12px] text-ink-100 placeholder-ink-500 focus:border-white/50"
                 />
               </div>
               <div>
@@ -1844,7 +1854,7 @@ function SettingsTab({
                       detail.hasRegistryPassword ? 'Saved — enter new to replace' : 'ghp_... / dckr_pat_...'
                     }
                     autoComplete="new-password"
-                    className="h-9 w-full rounded-[8px] border border-ink-700 bg-ink-900 pl-2.5 pr-9 font-mono text-[12px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+                    className="h-9 w-full rounded-[8px] border border-white/[0.1] bg-black/40 pl-2.5 pr-9 font-mono text-[12px] text-ink-100 placeholder-ink-500 focus:border-white/50"
                   />
                   <button
                     type="button"
@@ -1873,7 +1883,7 @@ function SettingsTab({
       </section>
 
       {/* Networking & Domains */}
-      <section className="space-y-3 rounded-[12px] border border-ink-700 bg-ink-850 p-4">
+      <section className="space-y-3 rounded-[12px] border border-white/[0.095] bg-white/[0.038] p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-[13px] font-semibold text-ink-100">
             <Globe className="h-4 w-4 text-info-300" /> Networking &amp; Domains
@@ -1883,7 +1893,7 @@ function SettingsTab({
               className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${
                 cfStatus.configured
                   ? 'border-ok-900 bg-ok-950 text-ok-300'
-                  : 'border-ink-700 bg-ink-800 text-ink-400'
+                  : 'border-white/[0.11] bg-white/[0.06] text-ink-400'
               }`}
             >
               {cfStatus.configured ? 'CF Auto-sync active' : 'CF Manual DNS'}
@@ -1891,7 +1901,7 @@ function SettingsTab({
           )}
         </div>
         {cfStatus && !cfStatus.configured && (
-          <div className="rounded-[9px] border border-ink-700/80 bg-ink-900/70 px-3 py-2 text-[11px] leading-relaxed text-ink-400">
+          <div className="rounded-[9px] border border-white/[0.1]/80 bg-ink-900/70 px-3 py-2 text-[11px] leading-relaxed text-ink-400">
             To auto-create Cloudflare Tunnel routes &amp; CNAME records when adding a domain, set{' '}
             <code className="rounded bg-ink-800 px-1 py-0.5 font-mono text-[10px] text-ink-200">
               {cfStatus.missing.join(', ')}
@@ -1900,7 +1910,7 @@ function SettingsTab({
             <code className="font-mono text-ink-300">CLOUDFLARE_TUNNEL_TOKEN</code>).
           </div>
         )}
-        <div className="rounded-[9px] border border-ink-700/70 bg-ink-900 px-3 py-2 text-[11.5px]">
+        <div className="rounded-[9px] border border-white/[0.075] bg-ink-900 px-3 py-2 text-[11.5px]">
           <div className="text-[10px] uppercase tracking-wider text-ink-500">Private internal URL</div>
           <div className="mt-0.5 flex items-center justify-between gap-2">
             <code className="truncate font-mono text-ok-300">{detail.internalUrl}</code>
@@ -1913,7 +1923,7 @@ function SettingsTab({
           </div>
         </div>
         {!detail.public_networking && detail.host_port && (
-          <div className="rounded-[9px] border border-ink-700/70 bg-ink-900 px-3 py-2 text-[11.5px]">
+          <div className="rounded-[9px] border border-white/[0.075] bg-ink-900 px-3 py-2 text-[11.5px]">
             <div className="text-[10px] uppercase tracking-wider text-ink-500">External TCP proxy</div>
             <code className="font-mono text-ink-200">
               {detail.host}:{detail.host_port}
@@ -1930,7 +1940,7 @@ function SettingsTab({
             return (
               <div
                 key={dom.id}
-                className="overflow-hidden rounded-[9px] border border-ink-700 bg-ink-900/70"
+                className="overflow-hidden rounded-[9px] border border-white/[0.09] bg-black/32"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
                   <div className="min-w-0 flex-1">
@@ -1971,7 +1981,7 @@ function SettingsTab({
                         disabled={domainBusy === `cf:${dom.id}`}
                         onClick={() => void syncDomainCf(dom.id, dom.host)}
                         title="Sync Tunnel ingress + DNS CNAME to Cloudflare"
-                        className="inline-flex h-7 items-center gap-1 rounded-[7px] border border-ink-700 bg-ink-800 px-2 text-[11px] text-ink-200 hover:bg-ink-750 disabled:opacity-40"
+                        className="inline-flex h-7 items-center gap-1 rounded-[7px] border border-white/[0.11] bg-white/[0.06] px-2 text-[11px] text-ink-200 hover:bg-white/[0.1] disabled:opacity-40"
                       >
                         {domainBusy === `cf:${dom.id}` ? (
                           <Loader2 className="h-3 w-3 animate-spin" />
@@ -1986,7 +1996,7 @@ function SettingsTab({
                       className={`inline-flex h-7 items-center rounded-[7px] border px-2 text-[11px] transition ${
                         dnsOpen
                           ? 'border-white/40 bg-ink-750 text-ink-100'
-                          : 'border-ink-700 bg-ink-800 text-ink-400 hover:text-ink-100'
+                          : 'border-white/[0.11] bg-white/[0.06] text-ink-400 hover:text-ink-100'
                       }`}
                     >
                       DNS
@@ -1994,7 +2004,7 @@ function SettingsTab({
                     <button
                       disabled={domainBusy === dom.id}
                       onClick={() => void verifyDomain(dom.id)}
-                      className="inline-flex h-7 items-center gap-1 rounded-[7px] border border-ink-700 bg-ink-800 px-2 text-[11px] text-ink-300 hover:text-ink-100 disabled:opacity-40"
+                      className="inline-flex h-7 items-center gap-1 rounded-[7px] border border-white/[0.11] bg-white/[0.06] px-2 text-[11px] text-ink-300 hover:text-ink-100 disabled:opacity-40"
                     >
                       {domainBusy === dom.id ? (
                         <Loader2 className="h-3 w-3 animate-spin" />
@@ -2011,7 +2021,7 @@ function SettingsTab({
                         );
                         await onSaved();
                       }}
-                      className="flex h-7 w-7 items-center justify-center rounded-[7px] border border-ink-700 bg-ink-800 text-ink-500 hover:text-err-300"
+                      className="flex h-7 w-7 items-center justify-center rounded-[7px] border border-white/[0.11] bg-white/[0.06] text-ink-500 hover:text-err-300"
                     >
                       <Trash2 className="h-3 w-3" />
                     </button>
@@ -2019,7 +2029,7 @@ function SettingsTab({
                 </div>
 
                 {dnsOpen && inst && (
-                  <div className="space-y-2 border-t border-ink-700/70 bg-ink-950/70 px-3 py-2.5 text-[11px]">
+                  <div className="space-y-2 border-t border-white/[0.075] bg-ink-950/70 px-3 py-2.5 text-[11px]">
                     {dom.cf_sync_error && (
                       <div className="rounded-[7px] border border-err-400/25 bg-err-950 px-2.5 py-1.5 text-err-300">
                         Cloudflare sync error: {dom.cf_sync_error}
@@ -2095,12 +2105,12 @@ function SettingsTab({
               }
             }}
             placeholder="app.yourdomain.com"
-            className="h-9 flex-1 rounded-[8px] border border-ink-700 bg-ink-900 px-2.5 font-mono text-[12px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+            className="h-9 flex-1 rounded-[8px] border border-white/[0.1] bg-black/40 px-2.5 font-mono text-[12px] text-ink-100 placeholder-ink-500 focus:border-white/50"
           />
           <button
             disabled={domainBusy === 'add' || !newDomain.trim()}
             onClick={() => void addDomain()}
-            className="h-9 rounded-[8px] border border-ink-700 bg-ink-800 px-3 text-[12px] font-medium text-ink-100 hover:bg-ink-750 disabled:opacity-40"
+            className="h-9 rounded-[8px] border border-white/[0.11] bg-white/[0.06] px-3 text-[12px] font-medium text-ink-100 hover:bg-white/[0.1] disabled:opacity-40"
           >
             {domainBusy === 'add' ? 'Adding…' : 'Add'}
           </button>
@@ -2108,7 +2118,7 @@ function SettingsTab({
       </section>
 
       {/* Volumes */}
-      <section className="space-y-3 rounded-[12px] border border-ink-700 bg-ink-850 p-4">
+      <section className="space-y-3 rounded-[12px] border border-white/[0.095] bg-white/[0.038] p-4">
         <div className="flex items-center gap-2 text-[13px] font-semibold text-ink-100">
           <HardDrive className="h-4 w-4 text-warn-300" /> Persistent Volumes
         </div>
@@ -2117,7 +2127,7 @@ function SettingsTab({
             {detail.volumes.map((v) => (
               <div
                 key={v.id}
-                className="flex items-center justify-between rounded-[9px] border border-ink-700 bg-ink-900/70 px-3 py-2 text-[12px]"
+                className="flex items-center justify-between rounded-[9px] border border-white/[0.09] bg-black/32 px-3 py-2 text-[12px]"
               >
                 <div>
                   <span className="font-medium text-ink-100">{v.name}</span>
@@ -2138,18 +2148,18 @@ function SettingsTab({
             value={volName}
             onChange={(e) => setVolName(e.target.value)}
             placeholder="data"
-            className="h-9 rounded-[8px] border border-ink-700 bg-ink-900 px-2.5 text-[12px] text-ink-100 focus:border-brand-400"
+            className="h-9 rounded-[8px] border border-white/[0.1] bg-black/40 px-2.5 text-[12px] text-ink-100 focus:border-white/50"
           />
           <input
             value={volPath}
             onChange={(e) => setVolPath(e.target.value)}
             placeholder="/var/lib/data"
-            className="h-9 rounded-[8px] border border-ink-700 bg-ink-900 px-2.5 font-mono text-[12px] text-ink-100 focus:border-brand-400"
+            className="h-9 rounded-[8px] border border-white/[0.1] bg-black/40 px-2.5 font-mono text-[12px] text-ink-100 focus:border-white/50"
           />
           <button
             disabled={volBusy || !volPath.trim()}
             onClick={() => void addVolume()}
-            className="h-9 rounded-[8px] border border-ink-700 bg-ink-800 px-3 text-[12px] font-medium text-ink-100 hover:bg-ink-750 disabled:opacity-40"
+            className="h-9 rounded-[8px] border border-white/[0.11] bg-white/[0.06] px-3 text-[12px] font-medium text-ink-100 hover:bg-white/[0.1] disabled:opacity-40"
           >
             {volBusy ? '…' : 'Attach'}
           </button>
@@ -2158,10 +2168,10 @@ function SettingsTab({
 
       {/* GitHub Webhook */}
       {detail.source_type === 'repo' && (
-        <section className="space-y-3 rounded-[12px] border border-ink-700 bg-ink-850 p-4">
+        <section className="space-y-3 rounded-[12px] border border-white/[0.095] bg-white/[0.038] p-4">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2 text-[13px] font-semibold text-ink-100">
-              <Webhook className="h-4 w-4 text-brand-300" /> GitHub Webhook
+              <Webhook className="h-4 w-4 text-white" /> GitHub Webhook
             </div>
             <span
               className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${
@@ -2173,7 +2183,7 @@ function SettingsTab({
               {detail.hasWebhookSecret ? 'HMAC signed' : 'Unsigned'}
             </span>
           </div>
-          <div className="flex items-center justify-between gap-2 rounded-[8px] border border-ink-700 bg-ink-900 px-3 py-2 font-mono text-[11px] text-ink-300">
+          <div className="flex items-center justify-between gap-2 rounded-[8px] border border-white/[0.1] bg-black/40 px-3 py-2 font-mono text-[11px] text-ink-300">
             <span className="truncate">{webhookUrl}</span>
             <button onClick={() => void copySafe(webhookUrl, toast, 'Copied webhook URL')}>
               <Copy className="h-3.5 w-3.5 text-ink-500 hover:text-ink-100" />
@@ -2188,19 +2198,19 @@ function SettingsTab({
                 setClearSecret(false);
               }}
               placeholder={detail.hasWebhookSecret ? 'Enter new secret to replace' : 'Set HMAC secret'}
-              className="h-9 min-w-[180px] flex-1 rounded-[8px] border border-ink-700 bg-ink-900 px-2.5 text-[12px] text-ink-100 focus:border-brand-400"
+              className="h-9 min-w-[180px] flex-1 rounded-[8px] border border-white/[0.1] bg-black/40 px-2.5 text-[12px] text-ink-100 focus:border-white/50"
             />
             <button
               type="button"
               onClick={() => void rotateWebhook()}
-              className="h-9 rounded-[8px] border border-ink-700 bg-ink-800 px-2.5 text-[11.5px] text-ink-200 hover:bg-ink-750"
+              className="h-9 rounded-[8px] border border-white/[0.11] bg-white/[0.06] px-2.5 text-[11.5px] text-ink-200 hover:bg-white/[0.1]"
             >
               Generate
             </button>
             <button
               type="button"
               onClick={() => void testWebhook()}
-              className="h-9 rounded-[8px] border border-ink-700 bg-ink-800 px-2.5 text-[11.5px] text-ink-200 hover:bg-ink-750"
+              className="h-9 rounded-[8px] border border-white/[0.11] bg-white/[0.06] px-2.5 text-[11.5px] text-ink-200 hover:bg-white/[0.1]"
             >
               Test ping
             </button>
@@ -2225,7 +2235,7 @@ function SettingsTab({
             </label>
           )}
           {deliveries.length > 0 && (
-            <div className="space-y-1 border-t border-ink-700/60 pt-2.5">
+            <div className="space-y-1 border-t border-white/[0.065] pt-2.5">
               <div className="text-[10.5px] uppercase tracking-wider text-ink-500">
                 Recent deliveries
               </div>
@@ -2266,7 +2276,7 @@ function SettingsTab({
       </section>
 
       {/* Sticky save bar */}
-      <div className="sticky bottom-0 z-10 flex items-center justify-between rounded-[11px] border border-white/10 bg-[#111114]/95 px-3.5 py-2.5 shadow-[0_-10px_28px_rgba(0,0,0,0.55)] backdrop-blur-xl">
+      <div className="sticky bottom-0 z-10 flex items-center justify-between rounded-[11px] border border-[#9cb29e]/18 bg-[#0b0e0b]/95 px-3.5 py-2.5 shadow-[0_-10px_28px_rgba(0,0,0,0.65)] backdrop-blur-xl">
         <span className={`text-[11.5px] ${dirty ? 'text-warn-300' : 'text-ink-500'}`}>
           {dirty ? 'Unsaved settings changes' : 'All changes saved'}
         </span>

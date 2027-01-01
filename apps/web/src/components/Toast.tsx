@@ -7,6 +7,7 @@ interface ToastItem {
   id: number;
   kind: ToastKind;
   text: string;
+  durationMs: number;
 }
 
 interface ToastContextValue {
@@ -20,26 +21,51 @@ const ToastContext = createContext<ToastContextValue | null>(null);
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [items, setItems] = useState<ToastItem[]>([]);
+  const itemsRef = useRef<ToastItem[]>([]);
   const nextId = useRef(1);
   const timers = useRef<Map<number, number>>(new Map());
 
-  const dismiss = useCallback((id: number) => {
-    const t = timers.current.get(id);
-    if (t) {
-      window.clearTimeout(t);
-      timers.current.delete(id);
-    }
-    setItems((prev) => prev.filter((x) => x.id !== id));
+  const updateItems = useCallback((fn: (prev: ToastItem[]) => ToastItem[]) => {
+    setItems((prev) => {
+      const next = fn(prev);
+      itemsRef.current = next;
+      return next;
+    });
   }, []);
+
+  const dismiss = useCallback(
+    (id: number) => {
+      const t = timers.current.get(id);
+      if (t) {
+        window.clearTimeout(t);
+        timers.current.delete(id);
+      }
+      updateItems((prev) => prev.filter((x) => x.id !== id));
+    },
+    [updateItems]
+  );
 
   const push = useCallback(
     (text: string, kind: ToastKind = 'info') => {
+      const durationMs = kind === 'err' ? 5200 : 3200;
+      const existing = itemsRef.current.find((x) => x.kind === kind && x.text === text);
+      if (existing) {
+        const oldTimer = timers.current.get(existing.id);
+        if (oldTimer) window.clearTimeout(oldTimer);
+        timers.current.set(
+          existing.id,
+          window.setTimeout(() => dismiss(existing.id), durationMs)
+        );
+        return;
+      }
       const id = nextId.current++;
-      setItems((prev) => [...prev.slice(-3), { id, kind, text }]);
-      const t = window.setTimeout(() => dismiss(id), kind === 'err' ? 5200 : 3200);
-      timers.current.set(id, t);
+      updateItems((prev) => [...prev.slice(-3), { id, kind, text, durationMs }]);
+      timers.current.set(
+        id,
+        window.setTimeout(() => dismiss(id), durationMs)
+      );
     },
-    [dismiss]
+    [dismiss, updateItems]
   );
 
   useEffect(() => {
@@ -58,7 +84,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     <ToastContext.Provider value={{ push, ok, err, info }}>
       {children}
       <div
-        className="pointer-events-none fixed bottom-24 right-4 z-[80] flex max-w-[380px] flex-col gap-2 md:bottom-5 md:right-5"
+        className="pointer-events-none fixed inset-x-3 bottom-[max(88px,calc(76px+env(safe-area-inset-bottom)))] z-[80] flex flex-col items-center gap-2 md:inset-x-auto md:bottom-12 md:right-5 md:w-[376px] md:items-stretch"
         aria-live="polite"
       >
         {items.map((item) => (
@@ -72,26 +98,44 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 function ToastCard({ item, onDismiss }: { item: ToastItem; onDismiss: () => void }) {
   const styles =
     item.kind === 'ok'
-      ? 'border-ok-900 bg-[#0e1f18]/95 text-ok-300'
+      ? {
+          shell: 'border-ok-400/28 bg-[#081811]/94 text-ok-300',
+          iconWrap: 'bg-ok-400/15 text-ok-300',
+          bar: 'bg-ok-400/70',
+        }
       : item.kind === 'err'
-        ? 'border-err-400/35 bg-[#241114]/95 text-err-300'
-        : 'border-ink-700 bg-ink-850/95 text-ink-100';
-  const Icon =
-    item.kind === 'ok' ? CheckCircle2 : item.kind === 'err' ? AlertCircle : Info;
+        ? {
+            shell: 'border-err-400/35 bg-[#1f0d0f]/94 text-err-300',
+            iconWrap: 'bg-err-400/15 text-err-300',
+            bar: 'bg-err-400/75',
+          }
+        : {
+            shell: 'border-[#9cb29e]/22 bg-[#101411]/94 text-ink-100',
+            iconWrap: 'bg-[#9cb29e]/14 text-ink-200',
+            bar: 'bg-[#9cb29e]/65',
+          };
+  const Icon = item.kind === 'ok' ? CheckCircle2 : item.kind === 'err' ? AlertCircle : Info;
   return (
     <div
       role={item.kind === 'err' ? 'alert' : 'status'}
-      className={`pointer-events-auto animate-toast-in flex items-start gap-2.5 rounded-[12px] border px-3.5 py-2.5 text-[12.5px] leading-snug shadow-[0_14px_34px_rgba(0,0,0,0.55)] backdrop-blur-xl ${styles}`}
+      className={`pointer-events-auto animate-toast-in relative flex w-full max-w-[390px] items-center gap-3 overflow-hidden rounded-[18px] border px-3.5 py-2.5 text-[12.5px] leading-snug shadow-[0_18px_46px_rgba(0,0,0,0.62),inset_0_1px_0_rgba(255,255,255,0.16)] backdrop-blur-2xl ${styles.shell}`}
     >
-      <Icon className="mt-0.5 h-4 w-4 shrink-0" />
-      <span className="flex-1 break-words">{item.text}</span>
+      <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full ${styles.iconWrap}`}>
+        <Icon className="h-3.5 w-3.5" />
+      </span>
+      <span className="min-w-0 flex-1 break-words font-medium">{item.text}</span>
       <button
         onClick={onDismiss}
         aria-label="Dismiss notification"
-        className="rounded p-0.5 opacity-60 transition hover:opacity-100"
+        className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full opacity-60 transition hover:bg-white/10 hover:opacity-100"
       >
         <X className="h-3.5 w-3.5" />
       </button>
+      <span
+        aria-hidden="true"
+        className={`animate-toast-progress absolute bottom-0 left-0 right-0 h-[1.5px] ${styles.bar}`}
+        style={{ animationDuration: `${item.durationMs}ms` }}
+      />
     </div>
   );
 }

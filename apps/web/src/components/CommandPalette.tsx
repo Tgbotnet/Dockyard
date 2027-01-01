@@ -440,6 +440,12 @@ export default function CommandPalette({
   }, [query]);
 
   useEffect(() => {
+    if (!open || !filtered[active]) return;
+    const el = document.getElementById(`palette-opt-${filtered[active].id}`);
+    el?.scrollIntoView({ block: 'nearest' });
+  }, [active, open, filtered]);
+
+  useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -474,7 +480,7 @@ export default function CommandPalette({
 
   return (
     <div
-      className="animate-fade-in fixed inset-0 z-[65] flex items-start justify-center bg-black/65 px-3 pt-[10dvh] backdrop-blur-sm sm:pt-[12vh]"
+      className="animate-backdrop-in fixed inset-0 z-[65] flex items-start justify-center bg-black/62 px-3 pt-[max(14px,env(safe-area-inset-top))] backdrop-blur-md sm:pt-[12vh]"
       onClick={onClose}
     >
       <div
@@ -482,10 +488,10 @@ export default function CommandPalette({
         aria-modal="true"
         aria-label="Command palette"
         onClick={(e) => e.stopPropagation()}
-        className="animate-pop-in w-full max-w-[580px] overflow-hidden rounded-[14px] border border-ink-700 bg-ink-850/95 shadow-[0_28px_80px_rgba(0,0,0,0.7)] backdrop-blur-xl"
+        className="animate-pop-in ios-sheet mt-6 w-full max-w-[600px] overflow-hidden rounded-[22px] sm:mt-0"
       >
-        <div className="flex items-center gap-2.5 border-b border-ink-700 px-4 py-3">
-          <Search className="h-4 w-4 shrink-0 text-ink-500" />
+        <div className="flex items-center gap-3 border-b border-white/[0.08] bg-white/[0.02] px-4 py-3.5">
+          <Search className="h-[18px] w-[18px] shrink-0 text-ink-400" />
           <input
             ref={inputRef}
             role="combobox"
@@ -495,22 +501,22 @@ export default function CommandPalette({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Jump to a project, service, action, or template…"
-            className="no-ring w-full bg-transparent text-[13.5px] text-ink-100 placeholder-ink-500"
+            className="no-ring w-full bg-transparent text-[16px] text-white placeholder-ink-500 sm:text-[14px]"
           />
-          <kbd className="hidden rounded-[5px] border border-ink-700 bg-ink-800 px-1.5 py-0.5 font-mono text-[10px] text-ink-400 sm:inline">
+          <kbd className="hidden rounded-[6px] border border-white/12 bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] text-ink-300 sm:inline">
             ESC
           </kbd>
         </div>
 
-        <div id="palette-listbox" role="listbox" className="max-h-[58dvh] overflow-y-auto p-2">
+        <div id="palette-listbox" role="listbox" className="ios-scroll max-h-[56dvh] overflow-y-auto p-2">
           {grouped.length === 0 ? (
-            <p className="px-3 py-8 text-center text-[13px] text-ink-500">
+            <p className="px-3 py-10 text-center text-[13px] text-ink-500">
               No matches for “{query}”
             </p>
           ) : (
             grouped.map((g) => (
-              <div key={g.group} className="mb-2 last:mb-0">
-                <div className="px-2.5 py-1 text-[10px] font-medium uppercase tracking-[0.08em] text-ink-500">
+              <div key={g.group} className="mb-2.5 last:mb-0">
+                <div className="px-2.5 pb-1 pt-1.5 font-mono text-[9.5px] font-semibold uppercase tracking-[0.11em] text-ink-500">
                   {g.group}
                 </div>
                 {g.entries.map(({ item, index }) => {
@@ -524,15 +530,20 @@ export default function CommandPalette({
                       aria-selected={isActive}
                       onMouseEnter={() => setActive(index)}
                       onClick={item.run}
-                      className={`flex w-full items-center gap-3 rounded-[9px] px-2.5 py-2 text-left transition ${
-                        isActive ? 'bg-brand-50/80 text-ink-100' : 'text-ink-300 hover:bg-ink-800'
+                      className={`relative flex w-full items-center gap-3 rounded-[12px] px-2.5 py-2 text-left transition-all duration-150 ${
+                        isActive
+                          ? 'bg-white/[0.11] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]'
+                          : 'text-ink-300 hover:bg-white/[0.05]'
                       }`}
                     >
+                      {isActive && (
+                        <span className="absolute left-0 top-1/2 h-4 w-[3px] -translate-y-1/2 rounded-r-full bg-[#9cb29e] shadow-[0_0_10px_rgba(156,178,158,0.8)]" />
+                      )}
                       <span
-                        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px] border ${
+                        className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-[9px] border transition ${
                           isActive
-                            ? 'border-brand-400/40 bg-brand-100/50'
-                            : 'border-ink-700 bg-ink-800'
+                            ? 'border-white/20 bg-white/[0.1]'
+                            : 'border-white/[0.08] bg-white/[0.04]'
                         }`}
                       >
                         <Icon className={`h-3.5 w-3.5 ${item.iconClass || 'text-ink-300'}`} />
@@ -541,7 +552,7 @@ export default function CommandPalette({
                         {item.label}
                       </span>
                       {item.hint && (
-                        <span className="hidden max-w-[40%] truncate text-[11px] text-ink-500 sm:inline">
+                        <span className="hidden max-w-[40%] truncate font-mono text-[10.5px] text-ink-500 sm:inline">
                           {item.hint}
                         </span>
                       )}
@@ -553,16 +564,22 @@ export default function CommandPalette({
           )}
         </div>
 
-        <div className="flex items-center justify-between border-t border-ink-700 bg-ink-950/60 px-4 py-2 text-[10.5px] text-ink-500">
+        <div className="flex items-center justify-between border-t border-white/[0.07] bg-black/35 px-4 py-2.5 text-[10.5px] text-ink-500">
           <div className="flex items-center gap-3">
             <span>
-              <kbd className="rounded border border-ink-700 bg-ink-800 px-1 font-mono">↑↓</kbd> navigate
+              <kbd className="rounded-[5px] border border-white/12 bg-white/[0.06] px-1.5 py-0.5 font-mono text-[9.5px] text-ink-300">
+                ↑↓
+              </kbd>{' '}
+              navigate
             </span>
             <span>
-              <kbd className="rounded border border-ink-700 bg-ink-800 px-1 font-mono">↵</kbd> select
+              <kbd className="rounded-[5px] border border-white/12 bg-white/[0.06] px-1.5 py-0.5 font-mono text-[9.5px] text-ink-300">
+                ↵
+              </kbd>{' '}
+              select
             </span>
           </div>
-          <span>{filtered.length} commands</span>
+          <span className="font-mono tabular-nums">{filtered.length} commands</span>
         </div>
       </div>
     </div>

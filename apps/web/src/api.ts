@@ -54,21 +54,21 @@ export function formatBytes(n?: number | null): string {
   return `${(n / Math.pow(1024, i)).toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
 }
 
-// Railway functional colors: green=healthy, yellow=pending, blue=network, red=failure, purple=rollback.
+// Functional status accents harmonized with pure monochrome obsidian glass.
 export const STATUS_STYLES: Record<
   string,
   { label: string; dot: string; text: string; bg: string; border: string }
 > = {
-  active: { label: 'Active', dot: 'bg-ok-400', text: 'text-ok-400', bg: 'bg-ok-950', border: 'border-ok-900' },
-  building: { label: 'Building', dot: 'bg-warn-400', text: 'text-warn-300', bg: 'bg-warn-950', border: 'border-warn-950' },
-  deploying: { label: 'Deploying', dot: 'bg-info-300', text: 'text-info-300', bg: 'bg-info-950', border: 'border-info-950' },
-  queued: { label: 'Queued', dot: 'bg-ink-400', text: 'text-ink-300', bg: 'bg-ink-800', border: 'border-ink-700' },
-  failed: { label: 'Failed', dot: 'bg-err-400', text: 'text-err-300', bg: 'bg-err-950', border: 'border-err-950' },
-  crashed: { label: 'Crashed', dot: 'bg-err-400', text: 'text-err-300', bg: 'bg-err-950', border: 'border-err-950' },
-  stopped: { label: 'Stopped', dot: 'bg-ink-500', text: 'text-ink-400', bg: 'bg-ink-800', border: 'border-ink-700' },
-  removed: { label: 'Removed', dot: 'bg-ink-500', text: 'text-ink-500', bg: 'bg-ink-800', border: 'border-ink-700' },
-  rolled_back: { label: 'Rolled back', dot: 'bg-brand-400', text: 'text-brand-300', bg: 'bg-brand-50', border: 'border-brand-100' },
-  idle: { label: 'Not deployed', dot: 'bg-ink-500', text: 'text-ink-400', bg: 'bg-ink-800', border: 'border-ink-700' },
+  active: { label: 'Active', dot: 'bg-ok-400', text: 'text-ok-300', bg: 'bg-ok-950/75', border: 'border-ok-400/25' },
+  building: { label: 'Building', dot: 'bg-warn-400', text: 'text-warn-300', bg: 'bg-warn-950/75', border: 'border-warn-400/25' },
+  deploying: { label: 'Deploying', dot: 'bg-info-300', text: 'text-info-300', bg: 'bg-info-950/75', border: 'border-info-400/25' },
+  queued: { label: 'Queued', dot: 'bg-ink-300', text: 'text-ink-300', bg: 'bg-white/[0.06]', border: 'border-white/[0.12]' },
+  failed: { label: 'Failed', dot: 'bg-err-400', text: 'text-err-300', bg: 'bg-err-950/75', border: 'border-err-400/30' },
+  crashed: { label: 'Crashed', dot: 'bg-err-400', text: 'text-err-300', bg: 'bg-err-950/75', border: 'border-err-400/30' },
+  stopped: { label: 'Stopped', dot: 'bg-ink-500', text: 'text-ink-400', bg: 'bg-white/[0.04]', border: 'border-white/[0.09]' },
+  removed: { label: 'Removed', dot: 'bg-ink-500', text: 'text-ink-500', bg: 'bg-white/[0.03]', border: 'border-white/[0.07]' },
+  rolled_back: { label: 'Rolled back', dot: 'bg-white', text: 'text-ink-100', bg: 'bg-white/[0.09]', border: 'border-white/[0.18]' },
+  idle: { label: 'Not deployed', dot: 'bg-ink-500', text: 'text-ink-400', bg: 'bg-white/[0.04]', border: 'border-white/[0.09]' },
 };
 
 export function statusStyle(status?: string) {

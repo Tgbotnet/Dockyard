@@ -89,10 +89,10 @@ export default function TerminalTab({
 
   if (!running) {
     return (
-      <div className="rounded-[12px] border border-dashed border-ink-700 bg-ink-850/40 p-8 text-center">
+      <div className="ios-panel rounded-[18px] border-dashed !border-white/[0.14] p-8 text-center">
         <TerminalIcon className="mx-auto h-7 w-7 text-ink-500" />
-        <p className="mt-2.5 text-[13.5px] font-medium text-ink-200">No running container</p>
-        <p className="mt-1 text-[12px] text-ink-500">
+        <p className="mt-2.5 font-display text-[14.5px] font-semibold text-white">No running container</p>
+        <p className="mt-1 text-[12px] text-ink-400">
           Deploy this service first to open an interactive shell session.
         </p>
       </div>
@@ -106,13 +106,13 @@ export default function TerminalTab({
           <span
             className={`h-2 w-2 rounded-full ${
               state === 'ready'
-                ? 'bg-ok-400 animate-breathe'
+                ? 'bg-ok-400 text-ok-400 status-beacon'
                 : state === 'connecting'
                   ? 'bg-warn-400 animate-breathe'
                   : 'bg-err-400'
             }`}
           />
-          <span className="font-medium text-ink-300">
+          <span className="font-medium text-ink-200">
             {state === 'ready'
               ? 'Shell connected'
               : state === 'connecting'
@@ -126,14 +126,14 @@ export default function TerminalTab({
           <button
             type="button"
             onClick={() => setOutput('')}
-            className="inline-flex h-7 items-center gap-1 rounded-[7px] border border-ink-700 bg-ink-800 px-2.5 text-[11px] text-ink-300 hover:bg-ink-750"
+            className="ios-control inline-flex h-8 items-center gap-1.5 rounded-[9px] px-2.5 text-[11px] font-medium text-ink-200"
           >
             <Trash2 className="h-3 w-3" /> Clear
           </button>
           <button
             type="button"
             onClick={() => setConnKey((k) => k + 1)}
-            className="inline-flex h-7 items-center gap-1 rounded-[7px] border border-ink-700 bg-ink-800 px-2.5 text-[11px] text-ink-300 hover:bg-ink-750"
+            className="ios-control inline-flex h-8 items-center gap-1.5 rounded-[9px] px-2.5 text-[11px] font-medium text-ink-200"
           >
             <RefreshCw className="h-3 w-3" /> Reconnect
           </button>
@@ -148,7 +148,7 @@ export default function TerminalTab({
             type="button"
             disabled={state !== 'ready'}
             onClick={() => sendCommand(preset)}
-            className="rounded-[6px] border border-ink-700 bg-ink-800 px-2 py-1 font-mono text-[10.5px] text-ink-300 transition hover:border-brand-400/50 hover:text-ink-100 disabled:opacity-40"
+            className="ios-control rounded-full px-2.5 py-1 font-mono text-[10.5px] text-ink-200 disabled:opacity-40"
           >
             {preset}
           </button>
@@ -156,15 +156,21 @@ export default function TerminalTab({
       </div>
 
       {error && (
-        <div className="rounded-[10px] border border-err-400/30 bg-err-950 px-3 py-2 text-[12px] text-err-300">
+        <div className="animate-pop-in rounded-[12px] border border-err-400/30 bg-err-950/75 px-3.5 py-2.5 text-[12px] text-err-300">
           {error}
         </div>
       )}
 
-      <div className="overflow-hidden rounded-[12px] border border-ink-700 bg-[#060608]">
+      <div className="ios-panel overflow-hidden rounded-[16px] !bg-[#000000]/96">
+        <div className="flex items-center gap-1.5 border-b border-white/[0.07] bg-white/[0.02] px-3 py-2">
+          <span className="h-2.5 w-2.5 rounded-full bg-white/15" />
+          <span className="h-2.5 w-2.5 rounded-full bg-white/15" />
+          <span className="h-2.5 w-2.5 rounded-full bg-white/15" />
+          <span className="ml-2 font-mono text-[10px] text-ink-500">container shell</span>
+        </div>
         <pre
           ref={outRef}
-          className="h-[340px] overflow-auto whitespace-pre-wrap break-all p-3 font-mono text-[11.5px] leading-[1.55] text-ink-200"
+          className="ios-scroll h-[340px] overflow-auto whitespace-pre-wrap break-all p-3.5 font-mono text-[11.5px] leading-[1.6] text-ink-200"
         >
           {output || (state === 'connecting' ? 'Starting container shell…\n' : '')}
         </pre>
@@ -173,9 +179,9 @@ export default function TerminalTab({
             e.preventDefault();
             sendCommand(cmd);
           }}
-          className="flex items-center gap-2 border-t border-ink-700/80 bg-ink-950 px-3 py-2"
+          className="flex items-center gap-2 border-t border-white/[0.08] bg-white/[0.02] px-3 py-2.5"
         >
-          <span className="font-mono text-[12px] text-ok-400">$</span>
+          <span className="font-mono text-[12.5px] font-semibold text-ok-400">$</span>
           <input
             value={cmd}
             onChange={(e) => setCmd(e.target.value)}
@@ -196,12 +202,12 @@ export default function TerminalTab({
             }}
             disabled={state !== 'ready'}
             placeholder={state === 'ready' ? 'Type a command and press Enter…' : 'Waiting for shell…'}
-            className="no-ring w-full bg-transparent font-mono text-[12px] text-ink-100 placeholder-ink-500 disabled:opacity-50"
+            className="no-ring w-full bg-transparent font-mono text-[16px] text-white placeholder-ink-500 disabled:opacity-50 sm:text-[12px]"
           />
           <button
             type="submit"
             disabled={state !== 'ready'}
-            className="rounded-[6px] bg-ink-800 px-2.5 py-1 text-[11px] font-medium text-ink-200 hover:bg-ink-750 disabled:opacity-40"
+            className="btn-primary h-7 shrink-0 rounded-[8px] px-3 text-[11px] font-semibold text-ink-950 disabled:opacity-40"
           >
             Run
           </button>

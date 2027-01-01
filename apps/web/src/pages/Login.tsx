@@ -37,14 +37,18 @@ export default function Login({ returnTo }: { returnTo?: string }) {
   }
 
   return (
-    <div className="page-enter relative flex h-full items-center justify-center overflow-hidden px-4">
-      <div className="relative w-full max-w-[408px]">
+    <div className="page-enter relative flex h-full items-center justify-center overflow-hidden px-4 pb-safe pt-safe">
+      <div className="relative w-full max-w-[414px]">
         <div className="animate-pop-in mb-7 flex flex-col items-center gap-4">
-          <div className="relative flex h-16 w-16 items-center justify-center rounded-[20px] border border-white/15 bg-white/[0.04] shadow-[0_18px_46px_rgba(0,0,0,0.65),inset_0_1px_0_rgba(255,255,255,0.22)] backdrop-blur-xl">
-            <Logo size={40} />
+          <div className="relative flex h-[72px] w-[72px] items-center justify-center rounded-[22px] border border-white/18 bg-white/[0.045] shadow-[0_22px_54px_rgba(0,0,0,0.68),inset_0_1px_0_rgba(255,255,255,0.26)] backdrop-blur-2xl">
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute -inset-3 rounded-[28px] bg-white/[0.03] blur-xl"
+            />
+            <Logo size={42} className="relative" />
           </div>
           <div className="text-center">
-            <h1 className="font-display text-[28px] font-semibold leading-[1.1] tracking-[-0.03em] text-white">
+            <h1 className="font-display text-[30px] font-semibold leading-[1.08] tracking-[-0.035em] text-white">
               Sign in to Dockyard
             </h1>
             <p className="mt-1.5 text-[13.5px] text-ink-400">
@@ -52,16 +56,17 @@ export default function Login({ returnTo }: { returnTo?: string }) {
             </p>
           </div>
         </div>
+
         <form
           key={shake}
           onSubmit={submit}
-          className={`glass rounded-[20px] p-6 sm:p-7 ${
+          className={`ios-sheet rounded-[24px] p-6 sm:p-7 ${
             shake > 0 && error ? 'animate-shake' : 'animate-pop-in'
           }`}
           style={{ animationDelay: shake > 0 ? undefined : '70ms' }}
         >
           <div>
-            <label htmlFor="login-username" className="mb-1.5 block text-[12px] font-medium text-ink-400">
+            <label htmlFor="login-username" className="mb-1.5 block text-[12px] font-medium text-ink-300">
               Admin username
             </label>
             <input
@@ -74,12 +79,12 @@ export default function Login({ returnTo }: { returnTo?: string }) {
               value={username}
               onChange={(e) => setUsername(e.target.value)}
               placeholder="admin"
-              className="h-10 w-full rounded-[10px] border border-ink-700 bg-ink-800 px-3 text-[13px] text-ink-100 placeholder-ink-500 transition-colors duration-150 focus:border-brand-400"
+              className="ios-input h-11 w-full rounded-[12px] px-3.5 text-[13.5px]"
             />
           </div>
 
-          <div className="mt-3.5">
-            <label htmlFor="login-password" className="mb-1.5 block text-[12px] font-medium text-ink-400">
+          <div className="mt-4">
+            <label htmlFor="login-password" className="mb-1.5 block text-[12px] font-medium text-ink-300">
               Admin password
             </label>
             <div className="relative">
@@ -92,15 +97,15 @@ export default function Login({ returnTo }: { returnTo?: string }) {
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="Enter your admin password"
-                className="h-10 w-full rounded-[10px] border border-ink-700 bg-ink-800 pl-3 pr-10 text-[13px] text-ink-100 placeholder-ink-500 transition-colors duration-150 focus:border-brand-400"
+                className="ios-input h-11 w-full rounded-[12px] pl-3.5 pr-11 text-[13.5px]"
               />
               <button
                 type="button"
                 onClick={() => setShowPass((v) => !v)}
                 aria-label={showPass ? 'Hide password' : 'Show password'}
-                className="absolute right-2 top-1/2 -translate-y-1/2 rounded-[6px] p-1.5 text-ink-500 transition hover:text-ink-200"
+                className="absolute right-1.5 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full text-ink-400 transition hover:bg-white/[0.08] hover:text-white"
               >
-                {showPass ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                {showPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
               </button>
             </div>
           </div>
@@ -109,7 +114,7 @@ export default function Login({ returnTo }: { returnTo?: string }) {
             <p
               id="login-error"
               role="alert"
-              className="animate-pop-in mt-3 rounded-[10px] border border-err-400/30 bg-err-950 px-3 py-2 text-[12px] text-err-300"
+              className="animate-pop-in mt-3.5 rounded-[12px] border border-err-400/30 bg-err-950/80 px-3.5 py-2.5 text-[12.5px] text-err-300"
             >
               {error}
             </p>
@@ -118,13 +123,15 @@ export default function Login({ returnTo }: { returnTo?: string }) {
           <button
             type="submit"
             disabled={busy || !username || !password}
-            className="btn-sheen btn-primary mt-5 flex h-10 w-full items-center justify-center gap-2 rounded-[11px] text-[13px] font-semibold text-ink-950 disabled:cursor-not-allowed disabled:opacity-45"
+            className="btn-sheen btn-primary mt-5 flex h-11 w-full items-center justify-center gap-2 rounded-[13px] text-[13.5px] font-semibold text-ink-950 disabled:cursor-not-allowed disabled:opacity-45"
           >
-            {busy && <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-ink-950/60 border-t-transparent" />}
+            {busy && (
+              <span className="h-4 w-4 animate-spin rounded-full border-2 border-ink-950/60 border-t-transparent" />
+            )}
             {busy ? 'Signing in…' : 'Sign in'}
           </button>
 
-          <div className="mt-5 flex items-center justify-between border-t border-ink-700/70 pt-3.5 text-[11px] text-ink-500">
+          <div className="mt-5 flex items-center justify-between border-t border-white/[0.08] pt-4 text-[11px] text-ink-500">
             <span className="inline-flex items-center gap-1.5">
               <Lock className="h-3 w-3" /> Encrypted session
             </span>
@@ -133,16 +140,23 @@ export default function Login({ returnTo }: { returnTo?: string }) {
             </span>
           </div>
         </form>
-        <p className="animate-fade-in mt-4 text-center text-[11px] text-ink-500" style={{ animationDelay: '180ms' }}>
+
+        <p
+          className="animate-fade-in mt-4 text-center text-[11px] text-ink-500"
+          style={{ animationDelay: '180ms' }}
+        >
           Configured via{' '}
-          <code className="rounded bg-ink-800 px-1.5 py-0.5 font-mono text-[10px] text-ink-300">
+          <code className="rounded-md border border-white/[0.08] bg-white/[0.04] px-1.5 py-0.5 font-mono text-[10px] text-ink-300">
             ADMIN_USERNAME
           </code>{' '}
           and{' '}
-          <code className="rounded bg-ink-800 px-1.5 py-0.5 font-mono text-[10px] text-ink-300">
+          <code className="rounded-md border border-white/[0.08] bg-white/[0.04] px-1.5 py-0.5 font-mono text-[10px] text-ink-300">
             ADMIN_PASSWORD
           </code>{' '}
-          in <code className="rounded bg-ink-800 px-1.5 py-0.5 font-mono text-[10px] text-ink-300">.env</code>
+          in{' '}
+          <code className="rounded-md border border-white/[0.08] bg-white/[0.04] px-1.5 py-0.5 font-mono text-[10px] text-ink-300">
+            .env
+          </code>
         </p>
       </div>
     </div>

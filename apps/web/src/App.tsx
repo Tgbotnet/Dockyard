@@ -18,10 +18,15 @@ export default function App() {
 
   if (status === 'checking') {
     return (
-      <div className="flex h-full items-center justify-center bg-ink-900 text-sm text-ink-400">
-        <div className="flex items-center gap-3">
-          <Logo size={28} />
-          <span className="h-4 w-4 animate-spin rounded-full border-2 border-brand-400 border-t-transparent" />
+      <div className="flex h-full items-center justify-center bg-transparent text-sm text-ink-400">
+        <div className="animate-pop-in flex flex-col items-center gap-4">
+          <div className="relative flex h-14 w-14 items-center justify-center rounded-[18px] border border-white/15 bg-white/[0.04] shadow-[0_18px_46px_rgba(0,0,0,0.6),inset_0_1px_0_rgba(255,255,255,0.2)] backdrop-blur-xl">
+            <Logo size={34} />
+          </div>
+          <div className="flex items-center gap-2 font-mono text-[11px] uppercase tracking-[0.14em] text-ink-400">
+            <span className="h-3 w-3 animate-spin rounded-full border-[1.5px] border-white/75 border-t-transparent" />
+            Connecting
+          </div>
         </div>
       </div>
     );
@@ -29,20 +34,24 @@ export default function App() {
 
   if (status === 'offline') {
     return (
-      <div className="flex h-full items-center justify-center bg-ink-900 px-4">
-        <div className="w-full max-w-[400px] rounded-[14px] border border-ink-700 bg-ink-850 p-6 text-center shadow-2xl">
-          <span className="mx-auto flex h-11 w-11 items-center justify-center rounded-[12px] border border-err-400/25 bg-err-950 text-err-300">
+      <div className="flex h-full items-center justify-center bg-transparent px-4 pb-safe">
+        <div className="animate-pop-in ios-sheet w-full max-w-[404px] rounded-[24px] p-7 text-center">
+          <span className="mx-auto flex h-12 w-12 items-center justify-center rounded-[14px] border border-err-400/25 bg-err-950/75 text-err-300 shadow-[inset_0_1px_0_rgba(255,200,200,0.12)]">
             <WifiOff className="h-5 w-5" />
           </span>
-          <h1 className="mt-3 font-display text-[18px] font-semibold text-ink-100">
+          <h1 className="mt-4 font-display text-[20px] font-semibold tracking-[-0.025em] text-white">
             Cannot reach Dockyard API
           </h1>
-          <p className="mt-1.5 text-[13px] text-ink-400">
-            Check that the API container is running and responding on <code className="font-mono text-ink-300">/api/health</code>.
+          <p className="mt-1.5 text-[13px] leading-relaxed text-ink-400">
+            Check that the API container is running and responding on{' '}
+            <code className="rounded bg-white/[0.07] px-1.5 py-0.5 font-mono text-[11.5px] text-ink-200">
+              /api/health
+            </code>
+            .
           </p>
           <button
             onClick={() => void refreshAuth()}
-            className="btn-primary btn-sheen mt-5 inline-flex h-9 items-center gap-2 rounded-[10px] px-4 text-[13px] font-semibold text-ink-950"
+            className="btn-primary btn-sheen mt-5 inline-flex h-10 items-center gap-2 rounded-[12px] px-5 text-[13px] font-semibold text-ink-950"
           >
             <RefreshCw className="h-3.5 w-3.5" /> Retry connection
           </button>

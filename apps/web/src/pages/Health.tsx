@@ -60,16 +60,24 @@ function formatUptime(sec?: number | null): string {
   return `${m}m ${Math.floor(sec % 60)}s`;
 }
 
+function trackSpotlight(e: React.PointerEvent<HTMLElement>) {
+  const rect = e.currentTarget.getBoundingClientRect();
+  e.currentTarget.style.setProperty('--sx', `${e.clientX - rect.left}px`);
+  e.currentTarget.style.setProperty('--sy', `${e.clientY - rect.top}px`);
+}
+
 export default function HealthPage() {
   const navigate = useNavigate();
   const toast = useToast();
   const [data, setData] = useState<HealthData | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [restarting, setRestarting] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (manual = false) => {
+    if (manual) setRefreshing(true);
     try {
       const res = await api<HealthData>('/health/databases');
       setData(res);
@@ -78,6 +86,7 @@ export default function HealthPage() {
       setError(e.message || 'Failed to check database health');
     } finally {
       setLoading(false);
+      if (manual) window.setTimeout(() => setRefreshing(false), 320);
     }
   }, []);
 
@@ -85,7 +94,7 @@ export default function HealthPage() {
     void load();
   }, [load]);
 
-  useVisibilityPolling(load, 5000, true);
+  useVisibilityPolling(() => load(false), 5000, true);
 
   async function restartDb(db: ManagedDb) {
     setRestarting(db.id);
@@ -114,42 +123,49 @@ export default function HealthPage() {
       <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
         <MobileTopBar title="Database Health" onMenu={() => setMenuOpen(true)} />
 
-        <div className="page-enter relative flex-1 overflow-y-auto px-4 pb-28 pt-5 sm:px-8 sm:py-8 md:pb-8">
+        <div className="page-enter ios-scroll pb-safe-dock relative flex-1 overflow-y-auto px-4 pt-5 sm:px-8 sm:py-8 md:pb-8">
           <div className="mx-auto max-w-[1160px]">
             <div className="flex flex-wrap items-end justify-between gap-4">
               <div>
-                <h1 className="font-display text-[28px] font-semibold tracking-[-0.025em] text-ink-100 sm:text-[32px]">
-                  Database Health
-                </h1>
-                <p className="mt-1 flex items-center gap-2 text-[13px] text-ink-400">
+                <div className="mb-1 flex items-center gap-2 font-mono text-[10px] uppercase tracking-[0.14em] text-ink-500">
                   <span
-                    className={`h-2 w-2 rounded-full ${
-                      data?.ok ? 'bg-ok-400' : error ? 'bg-err-400' : 'bg-warn-400'
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      data?.ok
+                        ? 'bg-ok-400 text-ok-400 status-beacon'
+                        : error
+                          ? 'bg-err-400 text-err-400 status-beacon'
+                          : 'bg-warn-400'
                     }`}
                   />
+                  Data Stores
+                </div>
+                <h1 className="font-display text-[32px] font-semibold leading-[1.05] tracking-[-0.035em] text-white sm:text-[36px]">
+                  Database Health
+                </h1>
+                <p className="mt-1.5 text-[13.5px] text-ink-400">
                   Control-plane data stores &amp; managed database probes
                   {data?.checkedAt ? ` · Updated ${timeAgo(data.checkedAt)}` : ''}
                 </p>
               </div>
               <button
-                onClick={() => void load()}
-                className="inline-flex h-9 items-center gap-1.5 rounded-[9px] border border-ink-700 bg-ink-850 px-3 text-[12px] text-ink-200 hover:bg-ink-800"
+                onClick={() => void load(true)}
+                className="ios-control inline-flex h-9 items-center gap-1.5 rounded-[11px] px-3.5 text-[12px] font-medium text-ink-100"
               >
-                <RefreshCw className="h-3.5 w-3.5" /> Refresh
+                <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin-once' : ''}`} /> Refresh
               </button>
             </div>
 
             {error && (
               <div
                 role="alert"
-                className="mt-5 flex items-center justify-between gap-3 rounded-[12px] border border-err-400/30 bg-err-950 px-4 py-3 text-[13px] text-err-300"
+                className="animate-pop-in mt-5 flex items-center justify-between gap-3 rounded-[16px] border border-err-400/30 bg-err-950/75 px-4 py-3 text-[13px] text-err-300 backdrop-blur-xl"
               >
                 <span className="flex items-center gap-2">
                   <AlertTriangle className="h-4 w-4 shrink-0" /> {error}
                 </span>
                 <button
-                  onClick={() => void load()}
-                  className="rounded-[7px] border border-err-400/30 px-2.5 py-1 text-[12px] hover:bg-err-400/15"
+                  onClick={() => void load(true)}
+                  className="ios-control-danger rounded-[9px] px-3 py-1 text-[12px] font-medium"
                 >
                   Retry
                 </button>
@@ -158,21 +174,24 @@ export default function HealthPage() {
 
             {loading && !data ? (
               <div className="mt-6 grid grid-cols-1 gap-4 md:grid-cols-2">
-                <div className="skeleton h-44 rounded-[14px]" />
-                <div className="skeleton h-44 rounded-[14px]" />
+                <div className="skeleton h-48 rounded-[20px] border border-white/[0.08]" />
+                <div className="skeleton h-48 rounded-[20px] border border-white/[0.08]" />
               </div>
             ) : data ? (
               <>
                 {/* Control Plane Cards */}
-                <div className="mt-6 grid grid-cols-1 gap-4 md:grid-cols-2">
-                  <div className="rounded-[14px] border border-ink-700 bg-ink-850 p-5">
+                <div className="stagger mt-6 grid grid-cols-1 gap-4 md:grid-cols-2">
+                  <div
+                    onPointerMove={trackSpotlight}
+                    className="spotlight-card rounded-[20px] border border-white/[0.095] bg-ink-850/82 p-5 backdrop-blur-xl"
+                  >
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-3">
-                        <span className="flex h-10 w-10 items-center justify-center rounded-[10px] border border-info-950 bg-info-950/70 text-info-300">
+                        <span className="flex h-10 w-10 items-center justify-center rounded-[12px] border border-info-400/20 bg-info-950/75 text-info-300 shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]">
                           <Database className="h-5 w-5" />
                         </span>
                         <div>
-                          <div className="font-display text-[15px] font-semibold text-ink-100">
+                          <div className="font-display text-[16px] font-semibold tracking-[-0.015em] text-white">
                             PostgreSQL
                           </div>
                           <div className="text-[11.5px] text-ink-500">
@@ -181,12 +200,19 @@ export default function HealthPage() {
                         </div>
                       </div>
                       <span
-                        className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
+                        className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
                           data.control.postgres.status === 'ok'
-                            ? 'border-ok-900 bg-ok-950 text-ok-300'
-                            : 'border-err-400/30 bg-err-950 text-err-300'
+                            ? 'border-ok-400/25 bg-ok-950/75 text-ok-300'
+                            : 'border-err-400/30 bg-err-950/75 text-err-300'
                         }`}
                       >
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            data.control.postgres.status === 'ok'
+                              ? 'bg-ok-400 text-ok-400 status-beacon'
+                              : 'bg-err-400'
+                          }`}
+                        />
                         {data.control.postgres.status === 'ok' ? 'Healthy' : 'Error'}
                       </span>
                     </div>
@@ -205,24 +231,29 @@ export default function HealthPage() {
                           `${data.control.postgres.counts?.projects ?? 0}p · ${data.control.postgres.counts?.services ?? 0}s`,
                         ],
                       ].map(([k, v]) => (
-                        <div key={String(k)} className="rounded-[9px] border border-ink-700/70 bg-ink-900/70 p-2.5">
-                          <div className="font-mono text-[9.5px] uppercase tracking-wider text-ink-500">
+                        <div key={String(k)} className="ios-tile rounded-[12px] p-2.5">
+                          <div className="font-mono text-[9.5px] uppercase tracking-[0.09em] text-ink-500">
                             {k}
                           </div>
-                          <div className="mt-1 truncate font-medium text-ink-100 tabular-nums">{v}</div>
+                          <div className="mt-1 truncate font-mono text-[12.5px] font-medium text-white tabular-nums">
+                            {v}
+                          </div>
                         </div>
                       ))}
                     </div>
                   </div>
 
-                  <div className="rounded-[14px] border border-ink-700 bg-ink-850 p-5">
+                  <div
+                    onPointerMove={trackSpotlight}
+                    className="spotlight-card rounded-[20px] border border-white/[0.095] bg-ink-850/82 p-5 backdrop-blur-xl"
+                  >
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-3">
-                        <span className="flex h-10 w-10 items-center justify-center rounded-[10px] border border-err-400/20 bg-err-950/70 text-err-300">
+                        <span className="flex h-10 w-10 items-center justify-center rounded-[12px] border border-err-400/20 bg-err-950/75 text-err-300 shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]">
                           <Zap className="h-5 w-5" />
                         </span>
                         <div>
-                          <div className="font-display text-[15px] font-semibold text-ink-100">
+                          <div className="font-display text-[16px] font-semibold tracking-[-0.015em] text-white">
                             Redis
                           </div>
                           <div className="text-[11.5px] text-ink-500">
@@ -231,12 +262,19 @@ export default function HealthPage() {
                         </div>
                       </div>
                       <span
-                        className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
+                        className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
                           data.control.redis.status === 'ok'
-                            ? 'border-ok-900 bg-ok-950 text-ok-300'
-                            : 'border-err-400/30 bg-err-950 text-err-300'
+                            ? 'border-ok-400/25 bg-ok-950/75 text-ok-300'
+                            : 'border-err-400/30 bg-err-950/75 text-err-300'
                         }`}
                       >
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            data.control.redis.status === 'ok'
+                              ? 'bg-ok-400 text-ok-400 status-beacon'
+                              : 'bg-err-400'
+                          }`}
+                        />
                         {data.control.redis.status === 'ok' ? 'Healthy' : 'Error'}
                       </span>
                     </div>
@@ -249,11 +287,13 @@ export default function HealthPage() {
                         ['Uptime', formatUptime(data.control.redis.uptimeSeconds)],
                         ['Role', 'Queue + bus'],
                       ].map(([k, v]) => (
-                        <div key={String(k)} className="rounded-[9px] border border-ink-700/70 bg-ink-900/70 p-2.5">
-                          <div className="font-mono text-[9.5px] uppercase tracking-wider text-ink-500">
+                        <div key={String(k)} className="ios-tile rounded-[12px] p-2.5">
+                          <div className="font-mono text-[9.5px] uppercase tracking-[0.09em] text-ink-500">
                             {k}
                           </div>
-                          <div className="mt-1 truncate font-medium text-ink-100 tabular-nums">{v}</div>
+                          <div className="mt-1 truncate font-mono text-[12.5px] font-medium text-white tabular-nums">
+                            {v}
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -262,18 +302,18 @@ export default function HealthPage() {
 
                 {/* Infra chips */}
                 <div className="mt-4 flex flex-wrap gap-2.5">
-                  <div className="inline-flex items-center gap-2 rounded-full border border-ink-700 bg-ink-850 px-3 py-1.5 text-[12px]">
+                  <div className="ios-panel inline-flex items-center gap-2 rounded-full px-3.5 py-1.5 text-[12px]">
                     <Server className="h-3.5 w-3.5 text-ink-400" />
-                    <span className="text-ink-300">Docker Engine</span>
+                    <span className="text-ink-200">Docker Engine</span>
                     <span
-                      className={
+                      className={`font-mono text-[11px] ${
                         data.control.docker.status === 'ok' ? 'text-ok-300' : 'text-err-300'
-                      }
+                      }`}
                     >
                       {data.control.docker.status}
                     </span>
                   </div>
-                  <div className="inline-flex items-center gap-2 rounded-full border border-ink-700 bg-ink-850 px-3 py-1.5 text-[12px]">
+                  <div className="ios-panel inline-flex items-center gap-2 rounded-full px-3.5 py-1.5 text-[12px]">
                     <CheckCircle2
                       className={`h-3.5 w-3.5 ${
                         data.control.cloudflareTunnel === 'running'
@@ -283,69 +323,74 @@ export default function HealthPage() {
                             : 'text-warn-400'
                       }`}
                     />
-                    <span className="text-ink-300">Cloudflare Tunnel</span>
-                    <span className="text-ink-400">{data.control.cloudflareTunnel}</span>
+                    <span className="text-ink-200">Cloudflare Tunnel</span>
+                    <span className="font-mono text-[11px] text-ink-400">
+                      {data.control.cloudflareTunnel}
+                    </span>
                   </div>
                 </div>
 
                 {/* Managed DBs */}
                 <div className="mt-8">
                   <div className="mb-3 flex items-center justify-between">
-                    <h2 className="font-display text-[17px] font-semibold text-ink-100">
-                      Managed databases ({data.summary.healthy}/{data.summary.total} healthy)
+                    <h2 className="font-display text-[19px] font-semibold tracking-[-0.025em] text-white">
+                      Managed databases{' '}
+                      <span className="ml-1 font-mono text-[12px] font-normal text-ink-400 tabular-nums">
+                        {data.summary.healthy}/{data.summary.total} healthy
+                      </span>
                     </h2>
                   </div>
 
                   {data.databases.length === 0 ? (
-                    <div className="rounded-[14px] border border-dashed border-ink-700 bg-ink-850/40 px-6 py-12 text-center">
+                    <div className="ios-panel rounded-[20px] border-dashed !border-white/[0.14] px-6 py-12 text-center">
                       <Database className="mx-auto h-7 w-7 text-ink-500" />
-                      <p className="mt-2.5 text-[14px] font-medium text-ink-200">
+                      <p className="mt-2.5 font-display text-[15px] font-semibold text-white">
                         No managed databases deployed yet
                       </p>
-                      <p className="mt-1 text-[12.5px] text-ink-500">
+                      <p className="mt-1 text-[12.5px] text-ink-400">
                         Provision PostgreSQL, Redis, MySQL, or MongoDB from the Templates catalog in one click.
                       </p>
                       <button
                         onClick={() => navigate('/templates')}
-                        className="btn-primary btn-sheen mt-4 inline-flex h-9 items-center gap-1.5 rounded-[10px] px-4 text-[12.5px] font-semibold text-ink-950"
+                        className="btn-primary btn-sheen mt-4 inline-flex h-10 items-center gap-1.5 rounded-[12px] px-4 text-[12.5px] font-semibold text-ink-950"
                       >
                         Browse templates
                       </button>
                     </div>
                   ) : (
-                    <div className="overflow-x-auto rounded-[12px] border border-ink-700 bg-ink-850">
+                    <div className="ios-panel ios-scroll overflow-x-auto rounded-[20px]">
                       <table className="w-full min-w-[720px] text-left text-[12.5px]">
                         <thead>
-                          <tr className="border-b border-ink-700 font-mono text-[10px] uppercase tracking-[0.08em] text-ink-500">
-                            <th className="px-4 py-3 font-medium">Database</th>
-                            <th className="px-4 py-3 font-medium">Project / Env</th>
-                            <th className="px-4 py-3 font-medium">State</th>
-                            <th className="px-4 py-3 font-medium">Internal Endpoint</th>
-                            <th className="px-4 py-3 font-medium">Latency</th>
-                            <th className="px-4 py-3 text-right font-medium">Actions</th>
+                          <tr className="border-b border-white/[0.08] font-mono text-[10px] uppercase tracking-[0.1em] text-ink-500">
+                            <th className="px-4 py-3.5 font-medium">Database</th>
+                            <th className="px-4 py-3.5 font-medium">Project / Env</th>
+                            <th className="px-4 py-3.5 font-medium">State</th>
+                            <th className="px-4 py-3.5 font-medium">Internal Endpoint</th>
+                            <th className="px-4 py-3.5 font-medium">Latency</th>
+                            <th className="px-4 py-3.5 text-right font-medium">Actions</th>
                           </tr>
                         </thead>
                         <tbody>
                           {data.databases.map((db) => (
                             <tr
                               key={db.id}
-                              className="border-t border-ink-700/60 transition hover:bg-ink-800/70"
+                              className="border-t border-white/[0.06] transition hover:bg-white/[0.04]"
                             >
-                              <td className="px-4 py-3">
-                                <div className="font-medium text-ink-100">{db.name}</div>
-                                <div className="text-[11px] text-ink-500">{db.engine}</div>
+                              <td className="px-4 py-3.5">
+                                <div className="font-display font-semibold text-white">{db.name}</div>
+                                <div className="font-mono text-[10.5px] text-ink-500">{db.engine}</div>
                               </td>
-                              <td className="px-4 py-3 text-ink-400">
+                              <td className="px-4 py-3.5 text-ink-400">
                                 {db.projectName} · {db.environmentName}
                               </td>
-                              <td className="px-4 py-3">
+                              <td className="px-4 py-3.5">
                                 <span
-                                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${
+                                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
                                     db.state === 'healthy'
-                                      ? 'border-ok-900 bg-ok-950 text-ok-300'
+                                      ? 'border-ok-400/25 bg-ok-950/75 text-ok-300'
                                       : db.state === 'starting'
-                                        ? 'border-warn-950 bg-warn-950 text-warn-300'
-                                        : 'border-err-400/30 bg-err-950 text-err-300'
+                                        ? 'border-warn-400/25 bg-warn-950/75 text-warn-300'
+                                        : 'border-err-400/30 bg-err-950/75 text-err-300'
                                   }`}
                                 >
                                   {db.state === 'healthy' ? (
@@ -361,19 +406,19 @@ export default function HealthPage() {
                                   </div>
                                 )}
                               </td>
-                              <td className="px-4 py-3 font-mono text-[11.5px] text-ink-300">
+                              <td className="px-4 py-3.5 font-mono text-[11.5px] text-ink-200">
                                 {db.internalHost}
                               </td>
-                              <td className="px-4 py-3 font-mono text-ink-400 tabular-nums">
+                              <td className="px-4 py-3.5 font-mono text-ink-300 tabular-nums">
                                 {db.latencyMs !== null ? `${db.latencyMs} ms` : '—'}
                               </td>
-                              <td className="px-4 py-3 text-right">
+                              <td className="px-4 py-3.5 text-right">
                                 <div className="inline-flex items-center gap-1.5">
                                   <button
                                     onClick={() => void restartDb(db)}
                                     disabled={restarting === db.id}
                                     title="Restart database"
-                                    className="inline-flex h-7 items-center gap-1 rounded-[7px] border border-ink-700 bg-ink-800 px-2 text-[11px] text-ink-300 hover:text-ink-100 disabled:opacity-40"
+                                    className="ios-control inline-flex h-8 items-center gap-1.5 rounded-[9px] px-2.5 text-[11.5px] font-medium text-ink-200 disabled:opacity-40"
                                   >
                                     <RotateCw
                                       className={`h-3 w-3 ${restarting === db.id ? 'animate-spin' : ''}`}
@@ -386,7 +431,7 @@ export default function HealthPage() {
                                         `/projects/${db.projectId}?env=${db.environmentId}&service=${db.serviceId}`
                                       )
                                     }
-                                    className="inline-flex h-7 items-center gap-1 rounded-[7px] border border-ink-700 bg-ink-800 px-2 text-[11px] text-ink-200 hover:bg-ink-750"
+                                    className="ios-control inline-flex h-8 items-center gap-1.5 rounded-[9px] px-2.5 text-[11.5px] font-medium text-white"
                                   >
                                     Open <ExternalLink className="h-3 w-3" />
                                   </button>

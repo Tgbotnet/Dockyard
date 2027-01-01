@@ -23,6 +23,7 @@ import { useVisibilityPolling } from '../hooks/useVisibilityPolling';
 import Sidebar, { MobileTopBar } from '../components/Sidebar';
 import { useToast } from '../components/Toast';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import IosSegmented from '../components/IosSegmented';
 
 type SortMode = 'recent' | 'name' | 'services' | 'status';
 type StatusFilter = 'all' | 'active' | 'building' | 'failed' | 'idle';
@@ -108,7 +109,13 @@ export default function Dashboard() {
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     let list = projects.filter((p) => {
-      if (statusFilter !== 'all' && (p.status || 'idle') !== statusFilter) return false;
+      if (statusFilter === 'building') {
+        if (p.status !== 'building' && (p.buildingCount || 0) === 0) return false;
+      } else if (statusFilter === 'failed') {
+        if (p.status !== 'failed' && (p.failedCount || 0) === 0) return false;
+      } else if (statusFilter !== 'all' && (p.status || 'idle') !== statusFilter) {
+        return false;
+      }
       if (q) {
         const svcNames = (p.servicesPreview || []).map((s) => s.name).join(' ');
         if (!`${p.name} ${svcNames}`.toLowerCase().includes(q)) return false;
@@ -240,7 +247,7 @@ export default function Dashboard() {
           onMenu={() => setMenuOpen(true)}
         />
 
-        <div className="page-enter relative flex-1 overflow-y-auto px-4 pb-28 pt-5 sm:px-8 sm:py-8 md:pb-8">
+        <div className="page-enter ios-scroll pb-safe-dock relative flex-1 overflow-y-auto px-4 pt-5 sm:px-8 sm:py-8 md:pb-8">
           <div className="mx-auto max-w-[1160px]">
             {/* Header */}
             <div className="flex flex-wrap items-end justify-between gap-4">
@@ -266,9 +273,9 @@ export default function Dashboard() {
 
             {/* Server Migration / One-Click Restore Banner */}
             {migration && migration.missingHere > 0 && (
-              <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-[16px] border border-white/15 bg-ink-850/85 px-4 py-3.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.12)] backdrop-blur-xl">
+              <div className="ios-panel mt-5 flex flex-wrap items-center justify-between gap-3 rounded-[18px] px-4 py-3.5">
                 <div className="min-w-0">
-                  <div className="text-[13px] font-semibold text-ink-100">
+                  <div className="text-[13px] font-semibold text-white">
                     {migration.onOtherServer > 0
                       ? `${migration.onOtherServer} service${migration.onOtherServer === 1 ? '' : 's'} running on another server`
                       : `${migration.missingHere} service${migration.missingHere === 1 ? '' : 's'} not running on this server`}
@@ -308,7 +315,7 @@ export default function Dashboard() {
                 <div
                   key={kpi.label}
                   onPointerMove={trackSpotlight}
-                  className="spotlight-card rounded-[16px] border border-white/[0.09] bg-ink-850/85 px-4 py-4 backdrop-blur-xl"
+                  className="spotlight-card rounded-[18px] border border-white/[0.095] bg-ink-850/82 px-4 py-4 backdrop-blur-xl"
                 >
                   <div className="flex items-center gap-2 font-mono text-[10px] uppercase tracking-[0.1em] text-ink-500">
                     <span className={`h-1.5 w-1.5 rounded-full ${kpi.dot} ${kpi.beacon ? 'status-beacon' : ''}`} />
@@ -335,10 +342,10 @@ export default function Dashboard() {
                       key={qa.id}
                       onClick={qa.onClick}
                       onPointerMove={trackSpotlight}
-                      className="spotlight-card group flex items-start gap-3 rounded-[14px] border border-white/[0.09] bg-ink-850/80 p-3.5 text-left backdrop-blur-xl"
+                      className="spotlight-card group flex items-start gap-3 rounded-[16px] border border-white/[0.095] bg-ink-850/78 p-3.5 text-left backdrop-blur-xl"
                     >
                       <span
-                        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border transition-transform duration-200 group-hover:scale-105 ${qa.color}`}
+                        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-[11px] border shadow-[inset_0_1px_0_rgba(255,255,255,0.12)] transition-transform duration-300 group-hover:scale-105 ${qa.color}`}
                       >
                         <Icon className="h-4 w-4" />
                       </span>
@@ -360,11 +367,11 @@ export default function Dashboard() {
             {openNewProject && (
               <form
                 onSubmit={createProject}
-                className="animate-slide-down mt-6 rounded-[14px] border border-brand-400/40 bg-ink-850 p-4 shadow-[0_16px_44px_rgba(0,0,0,0.45)] sm:p-5"
+                className="animate-slide-down ios-sheet mt-6 rounded-[20px] p-4 sm:p-5"
               >
                 <div className="flex items-start justify-between gap-2">
                   <div>
-                    <h2 className="text-[14.5px] font-semibold text-ink-100">
+                    <h2 className="font-display text-[15.5px] font-semibold tracking-[-0.015em] text-white">
                       {createMode === 'template' && selectedTpl
                         ? `New project with ${templates.find((t) => t.id === selectedTpl)?.label || selectedTpl}`
                         : createMode === 'repo'
@@ -374,14 +381,18 @@ export default function Dashboard() {
                             : 'Create an empty project'}
                     </h2>
                     <p className="mt-0.5 text-[12px] text-ink-400">
-                      A default <code className="font-mono text-ink-300">production</code> environment will be created automatically.
+                      A default{' '}
+                      <code className="rounded bg-white/[0.07] px-1.5 py-0.5 font-mono text-[11px] text-ink-200">
+                        production
+                      </code>{' '}
+                      environment will be created automatically.
                     </p>
                   </div>
                   <button
                     type="button"
                     onClick={() => setOpenNewProject(false)}
                     aria-label="Cancel"
-                    className="rounded-[7px] p-1 text-ink-500 hover:bg-ink-800 hover:text-ink-200"
+                    className="flex h-8 w-8 items-center justify-center rounded-full text-ink-500 transition hover:bg-white/[0.08] hover:text-white"
                   >
                     <X className="h-4 w-4" />
                   </button>
@@ -392,20 +403,20 @@ export default function Dashboard() {
                     value={createName}
                     onChange={(e) => setCreateName(e.target.value)}
                     placeholder="Project name (e.g. billing-api)"
-                    className="h-10 flex-1 rounded-[10px] border border-ink-700 bg-ink-900 px-3 text-[13px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+                    className="ios-input h-11 flex-1 rounded-[12px] px-3.5 text-[13px] sm:h-10 sm:rounded-[11px]"
                   />
                   <div className="flex gap-2">
                     <button
                       type="submit"
                       disabled={creating || !createName.trim()}
-                      className="btn-primary btn-sheen h-10 flex-1 rounded-[11px] px-4 text-[13px] font-semibold text-ink-950 disabled:opacity-45 sm:flex-none"
+                      className="btn-primary btn-sheen h-11 flex-1 rounded-[12px] px-4 text-[13px] font-semibold text-ink-950 disabled:opacity-45 sm:h-10 sm:flex-none sm:rounded-[11px]"
                     >
                       {creating ? 'Creating…' : 'Create & open'}
                     </button>
                     <button
                       type="button"
                       onClick={() => setOpenNewProject(false)}
-                      className="h-10 rounded-[10px] border border-ink-700 bg-ink-800 px-3.5 text-[13px] text-ink-300 hover:bg-ink-750"
+                      className="ios-control h-11 rounded-[12px] px-4 text-[13px] font-medium text-ink-300 sm:h-10 sm:rounded-[11px]"
                     >
                       Cancel
                     </button>
@@ -416,78 +427,60 @@ export default function Dashboard() {
 
             {/* Projects Toolbar */}
             <div className="mt-8 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="font-display text-[18px] font-semibold tracking-[-0.02em] text-ink-100">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h2 className="font-display text-[19px] font-semibold tracking-[-0.025em] text-white">
                   Your projects
                 </h2>
-                <span className="rounded-full border border-ink-700 bg-ink-850 px-2 py-0.5 font-mono text-[10.5px] text-ink-400">
+                <span className="rounded-full border border-white/[0.1] bg-white/[0.05] px-2.5 py-0.5 font-mono text-[10.5px] text-ink-300 tabular-nums">
                   {filtered.length}
                 </span>
-                <div className="ml-1 flex rounded-[8px] border border-ink-700 bg-ink-950 p-0.5 text-[11px]">
-                  {(
-                    [
-                      ['all', 'All'],
-                      ['active', 'Online'],
-                      ['building', 'Deploying'],
-                      ['failed', 'Failed'],
-                    ] as const
-                  ).map(([val, label]) => (
-                    <button
-                      key={val}
-                      onClick={() => setStatusFilter(val)}
-                      className={`rounded-[6px] px-2 py-1 font-medium transition ${
-                        statusFilter === val
-                          ? 'bg-ink-750 text-ink-100'
-                          : 'text-ink-500 hover:text-ink-200'
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
+                <IosSegmented<StatusFilter>
+                  variant="subtle"
+                  size="xs"
+                  ariaLabel="Filter projects by status"
+                  value={statusFilter}
+                  onChange={setStatusFilter}
+                  options={[
+                    { value: 'all', label: 'All' },
+                    { value: 'active', label: 'Online' },
+                    { value: 'building', label: 'Deploying' },
+                    { value: 'failed', label: 'Failed' },
+                  ]}
+                />
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="relative">
-                  <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-500" />
+              <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+                <div className="relative min-w-0 flex-1 sm:w-[228px] sm:flex-none">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-500" />
                   <input
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
                     placeholder="Filter projects or services…"
-                    className="h-9 w-full rounded-[9px] border border-ink-700 bg-ink-850 pl-8 pr-3 text-[12.5px] text-ink-100 placeholder-ink-500 focus:border-brand-400 sm:w-[220px]"
+                    className="ios-input h-9 w-full rounded-[11px] pl-9 pr-3 text-[12.5px]"
                   />
                 </div>
                 <select
                   value={sort}
                   onChange={(e) => setSort(e.target.value as SortMode)}
                   aria-label="Sort projects"
-                  className="h-9 rounded-[9px] border border-ink-700 bg-ink-850 px-2.5 text-[12px] text-ink-300"
+                  className="ios-input h-9 rounded-[11px] px-2.5 text-[12px] text-ink-200"
                 >
                   <option value="recent">Recent</option>
                   <option value="name">Name (A–Z)</option>
                   <option value="services">Most services</option>
                   <option value="status">Needs attention</option>
                 </select>
-                <div className="flex rounded-[9px] border border-ink-700 bg-ink-850 p-0.5">
-                  <button
-                    onClick={() => setView('grid')}
-                    aria-label="Grid view"
-                    className={`rounded-[6px] p-1.5 transition ${
-                      view === 'grid' ? 'bg-ink-750 text-ink-100' : 'text-ink-500 hover:text-ink-200'
-                    }`}
-                  >
-                    <LayoutGrid className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    onClick={() => setView('list')}
-                    aria-label="List view"
-                    className={`rounded-[6px] p-1.5 transition ${
-                      view === 'list' ? 'bg-ink-750 text-ink-100' : 'text-ink-500 hover:text-ink-200'
-                    }`}
-                  >
-                    <List className="h-3.5 w-3.5" />
-                  </button>
-                </div>
+                <IosSegmented<'grid' | 'list'>
+                  variant="subtle"
+                  size="xs"
+                  ariaLabel="Project layout view"
+                  value={view}
+                  onChange={setView}
+                  options={[
+                    { value: 'grid', label: '', ariaLabel: 'Grid view', icon: LayoutGrid },
+                    { value: 'list', label: '', ariaLabel: 'List view', icon: List },
+                  ]}
+                />
               </div>
             </div>
 
@@ -496,17 +489,18 @@ export default function Dashboard() {
               {!projectsLoaded ? (
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                   {[0, 1, 2].map((i) => (
-                    <div key={i} className="skeleton h-[196px] rounded-[14px] border border-ink-700" />
+                    <div
+                      key={i}
+                      className="skeleton h-[200px] rounded-[18px] border border-white/[0.08]"
+                    />
                   ))}
                 </div>
               ) : filtered.length === 0 ? (
-                <div className="rounded-[14px] border border-dashed border-ink-700 bg-ink-850/40 px-6 py-14 text-center">
-                  <p className="text-[14px] font-medium text-ink-200">
-                    {projects.length === 0
-                      ? 'No projects yet'
-                      : 'No projects match your filter'}
+                <div className="ios-panel rounded-[20px] border-dashed !border-white/[0.14] px-6 py-14 text-center">
+                  <p className="font-display text-[16px] font-semibold text-white">
+                    {projects.length === 0 ? 'No projects yet' : 'No projects match your filter'}
                   </p>
-                  <p className="mt-1 text-[12.5px] text-ink-500">
+                  <p className="mt-1.5 text-[12.5px] text-ink-400">
                     {projects.length === 0
                       ? 'Pick a quick start card above or create an empty project to begin.'
                       : 'Try clearing the search query or status filter.'}
@@ -517,14 +511,14 @@ export default function Dashboard() {
                         setSearch('');
                         setStatusFilter('all');
                       }}
-                      className="mt-4 h-9 rounded-[9px] border border-ink-700 bg-ink-800 px-3.5 text-[12.5px] text-ink-200 hover:bg-ink-750"
+                      className="ios-control mt-4 h-9 rounded-[11px] px-4 text-[12.5px] font-medium text-ink-100"
                     >
                       Clear filters
                     </button>
                   ) : (
                     <button
                       onClick={() => startLauncher('empty')}
-                      className="btn-primary btn-sheen mt-4 inline-flex h-9 items-center gap-1.5 rounded-[10px] px-4 text-[12.5px] font-semibold text-ink-950"
+                      className="btn-primary btn-sheen mt-4 inline-flex h-10 items-center gap-1.5 rounded-[12px] px-4 text-[12.5px] font-semibold text-ink-950"
                     >
                       <Plus className="h-3.5 w-3.5" /> New Project
                     </button>
@@ -548,16 +542,16 @@ export default function Dashboard() {
                           }
                         }}
                         onPointerMove={trackSpotlight}
-                        className="spotlight-card group relative flex cursor-pointer flex-col rounded-[18px] border border-white/[0.1] bg-ink-850/85 p-4 text-left backdrop-blur-xl"
+                        className="spotlight-card group relative flex cursor-pointer flex-col rounded-[20px] border border-white/[0.1] bg-ink-850/82 p-4 text-left backdrop-blur-xl"
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0">
-                            <h3 className="truncate font-display text-[17px] font-semibold tracking-[-0.025em] text-white">
+                            <h3 className="truncate font-display text-[17.5px] font-semibold tracking-[-0.025em] text-white">
                               {p.name}
                             </h3>
                             <p className="mt-0.5 font-mono text-[11px] text-ink-500">
                               {p.service_count ?? 0} service{p.service_count === 1 ? '' : 's'} ·{' '}
-                              {p.environment_count ?? 1} env
+                              {p.environment_count ?? 1} env{p.environment_count === 1 ? '' : 's'}
                             </p>
                           </div>
                           <button
@@ -567,14 +561,14 @@ export default function Dashboard() {
                               e.stopPropagation();
                               setDeleteTarget(p);
                             }}
-                            className="rounded-[8px] p-1.5 text-ink-500 opacity-100 transition hover:bg-err-950 hover:text-err-300 sm:opacity-0 sm:group-hover:opacity-100"
+                            className="rounded-[9px] p-1.5 text-ink-500 opacity-100 transition hover:bg-err-950/80 hover:text-err-300 sm:opacity-0 sm:group-hover:opacity-100"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
                         </div>
 
                         {/* Mini canvas preview */}
-                        <div className="relative mt-3.5 flex h-[88px] items-center justify-center overflow-hidden rounded-[12px] border border-white/[0.08] bg-[#070709]/90 shadow-[inset_0_2px_10px_rgba(0,0,0,0.45)]">
+                        <div className="relative mt-3.5 flex h-[92px] items-center justify-center overflow-hidden rounded-[14px] border border-white/[0.08] bg-[#050705]/94 shadow-[inset_0_2px_12px_rgba(0,0,0,0.6)]">
                           <div className="canvas-dots opacity-60" />
                           {svcs.length === 0 ? (
                             <span className="relative font-mono text-[10.5px] uppercase tracking-[0.08em] text-ink-500">
@@ -582,30 +576,37 @@ export default function Dashboard() {
                             </span>
                           ) : (
                             <div className="relative flex flex-wrap items-center justify-center gap-2 px-3">
-                              {svcs.slice(0, 6).map((s) => {
+                              {svcs.slice(0, 6).map((s, idx) => {
                                 const isDb = s.check_type === 'tcp';
                                 const dotCls = statusStyle(s.status).dot;
                                 return (
-                                  <span
-                                    key={s.id}
-                                    title={`${s.name} (${s.status})`}
-                                    className="relative flex h-9 w-9 items-center justify-center rounded-[10px] border border-white/[0.1] bg-ink-850/95 text-ink-300 shadow-[0_6px_16px_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,255,255,0.08)] transition-transform duration-200 group-hover:scale-[1.03]"
-                                  >
-                                    {isDb ? (
-                                      <Database className="h-4 w-4 text-info-300" />
-                                    ) : s.source_type === 'repo' ? (
-                                      <GitBranch className="h-4 w-4 text-white" />
-                                    ) : (
-                                      <Globe className="h-4 w-4 text-ok-300" />
+                                  <div key={s.id} className="flex items-center">
+                                    {idx > 0 && idx < 4 && svcs.length <= 4 && (
+                                      <span
+                                        aria-hidden="true"
+                                        className="mr-2 hidden h-px w-3 border-t border-dashed border-white/20 sm:block"
+                                      />
                                     )}
                                     <span
-                                      className={`absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full ring-2 ring-[#070709] ${dotCls}`}
-                                    />
-                                  </span>
+                                      title={`${s.name} (${s.status})`}
+                                      className="relative flex h-9 w-9 items-center justify-center rounded-[11px] border border-white/[0.11] bg-ink-850/95 text-ink-300 shadow-[0_6px_16px_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,255,255,0.09)] transition-transform duration-300 group-hover:scale-[1.05]"
+                                    >
+                                      {isDb ? (
+                                        <Database className="h-4 w-4 text-info-300" />
+                                      ) : s.source_type === 'repo' ? (
+                                        <GitBranch className="h-4 w-4 text-white" />
+                                      ) : (
+                                        <Globe className="h-4 w-4 text-ok-300" />
+                                      )}
+                                      <span
+                                        className={`absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full ring-2 ring-[#050705] ${dotCls}`}
+                                      />
+                                    </span>
+                                  </div>
                                 );
                               })}
                               {svcs.length > 6 && (
-                                <span className="flex h-9 items-center rounded-[10px] border border-white/[0.1] bg-ink-850 px-2 font-mono text-[10px] text-ink-400">
+                                <span className="flex h-9 items-center rounded-[11px] border border-white/[0.1] bg-ink-850 px-2.5 font-mono text-[10px] text-ink-300">
                                   +{svcs.length - 6}
                                 </span>
                               )}
@@ -622,7 +623,7 @@ export default function Dashboard() {
                             />
                             <span className="truncate">
                               {p.defaultEnvironment?.name || 'production'} ·{' '}
-                              <span className="font-mono text-[11px] text-ink-300">
+                              <span className="font-mono text-[11px] text-ink-200 tabular-nums">
                                 {p.activeCount ?? 0}/{p.service_count ?? 0}
                               </span>{' '}
                               online
@@ -635,7 +636,7 @@ export default function Dashboard() {
                   })}
                 </div>
               ) : (
-                <div className="overflow-hidden rounded-[14px] border border-ink-700 bg-ink-850">
+                <div className="ios-panel overflow-hidden rounded-[18px]">
                   {filtered.map((p, idx) => {
                     const st = statusStyle(p.status);
                     return (
@@ -650,16 +651,16 @@ export default function Dashboard() {
                             navigate(`/projects/${p.id}`);
                           }
                         }}
-                        className={`flex cursor-pointer items-center justify-between gap-4 px-4 py-3.5 transition hover:bg-ink-800 ${
-                          idx > 0 ? 'border-t border-ink-700/70' : ''
+                        className={`flex cursor-pointer items-center justify-between gap-4 px-4 py-3.5 transition hover:bg-white/[0.05] ${
+                          idx > 0 ? 'border-t border-white/[0.07]' : ''
                         }`}
                       >
                         <div className="flex min-w-0 items-center gap-3">
-                          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] border border-ink-700 bg-ink-800 font-display text-[13px] font-semibold uppercase text-brand-300">
+                          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border border-white/[0.12] bg-white/[0.05] font-display text-[13.5px] font-semibold uppercase text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.1)]">
                             {p.name.slice(0, 1)}
                           </span>
                           <div className="min-w-0">
-                            <div className="truncate text-[13.5px] font-semibold text-ink-100">
+                            <div className="truncate font-display text-[14px] font-semibold text-white">
                               {p.name}
                             </div>
                             <div className="flex items-center gap-2 text-[11.5px] text-ink-500">
@@ -667,7 +668,7 @@ export default function Dashboard() {
                                 <HardDrive className="h-3 w-3" /> {p.service_count ?? 0} services
                               </span>
                               <span>·</span>
-                              <span>{p.environment_count ?? 1} envs</span>
+                              <span>{p.environment_count ?? 1} env{p.environment_count === 1 ? '' : 's'}</span>
                             </div>
                           </div>
                         </div>
@@ -675,10 +676,14 @@ export default function Dashboard() {
                           <span
                             className={`hidden items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium sm:inline-flex ${st.bg} ${st.text} ${st.border}`}
                           >
-                            <span className={`h-1.5 w-1.5 rounded-full ${st.dot}`} />
+                            <span
+                              className={`h-1.5 w-1.5 rounded-full ${st.dot} ${
+                                p.status === 'active' ? 'status-beacon text-ok-400' : ''
+                              }`}
+                            />
                             {p.activeCount ?? 0}/{p.service_count ?? 0} online
                           </span>
-                          <span className="hidden text-[11.5px] text-ink-500 md:inline">
+                          <span className="hidden font-mono text-[10.5px] text-ink-500 md:inline">
                             {timeAgo(p.created_at)}
                           </span>
                           <button
@@ -688,7 +693,7 @@ export default function Dashboard() {
                               e.stopPropagation();
                               setDeleteTarget(p);
                             }}
-                            className="rounded-[7px] p-1.5 text-ink-500 hover:bg-err-950 hover:text-err-300"
+                            className="rounded-[8px] p-1.5 text-ink-500 transition hover:bg-err-950/80 hover:text-err-300"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>

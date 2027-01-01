@@ -13,6 +13,7 @@ import { api, statusStyle, timeAgo } from '../api';
 import { useAuth } from '../context/AuthContext';
 import { useVisibilityPolling } from '../hooks/useVisibilityPolling';
 import Sidebar, { MobileTopBar } from '../components/Sidebar';
+import IosSegmented from '../components/IosSegmented';
 
 interface ActivityRow {
   id: string;
@@ -46,30 +47,36 @@ export default function ActivityPage() {
   const { projects } = useAuth();
   const [rows, setRows] = useState<ActivityRow[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [kindFilter, setKindFilter] = useState<'all' | 'deployment' | 'audit' | 'login'>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'failed'>('all');
   const [projectId, setProjectId] = useState('');
   const [search, setSearch] = useState('');
   const [menuOpen, setMenuOpen] = useState(false);
 
-  const load = useCallback(async () => {
-    try {
-      const qs = new URLSearchParams({ limit: '120', type: kindFilter });
-      if (projectId) qs.set('projectId', projectId);
-      const data = await api<ActivityRow[]>(`/activity?${qs.toString()}`);
-      setRows(data);
-    } catch {
-      /* ignore */
-    } finally {
-      setLoading(false);
-    }
-  }, [kindFilter, projectId]);
+  const load = useCallback(
+    async (manual = false) => {
+      if (manual) setRefreshing(true);
+      try {
+        const qs = new URLSearchParams({ limit: '120', type: kindFilter });
+        if (projectId) qs.set('projectId', projectId);
+        const data = await api<ActivityRow[]>(`/activity?${qs.toString()}`);
+        setRows(data);
+      } catch {
+        /* ignore */
+      } finally {
+        setLoading(false);
+        if (manual) window.setTimeout(() => setRefreshing(false), 320);
+      }
+    },
+    [kindFilter, projectId]
+  );
 
   useEffect(() => {
     void load();
   }, [load]);
 
-  useVisibilityPolling(load, 6000, true);
+  useVisibilityPolling(() => load(false), 6000, true);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -100,70 +107,60 @@ export default function ActivityPage() {
       <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
         <MobileTopBar title="Activity" onMenu={() => setMenuOpen(true)} />
 
-        <div className="page-enter relative flex-1 overflow-y-auto px-4 pb-28 pt-5 sm:px-8 sm:py-8 md:pb-8">
+        <div className="page-enter ios-scroll pb-safe-dock relative flex-1 overflow-y-auto px-4 pt-5 sm:px-8 sm:py-8 md:pb-8">
           <div className="mx-auto max-w-[1160px]">
             <div className="flex flex-wrap items-end justify-between gap-4">
               <div>
-                <h1 className="font-display text-[28px] font-semibold tracking-[-0.025em] text-ink-100 sm:text-[32px]">
+                <div className="mb-1 flex items-center gap-2 font-mono text-[10px] uppercase tracking-[0.14em] text-ink-500">
+                  <span className="h-1.5 w-1.5 rounded-full bg-white/80" />
+                  Audit Timeline
+                </div>
+                <h1 className="font-display text-[32px] font-semibold leading-[1.05] tracking-[-0.035em] text-white sm:text-[36px]">
                   Activity &amp; Audit
                 </h1>
-                <p className="mt-1 text-[13px] text-ink-400">
+                <p className="mt-1.5 text-[13.5px] text-ink-400">
                   Unified feed of deployments, configuration changes, and admin sign-ins across every project. Activity auto-deletes after 7 days; deployment history after 10 days.
                 </p>
               </div>
               <button
-                onClick={() => void load()}
-                className="inline-flex h-9 items-center gap-1.5 rounded-[9px] border border-ink-700 bg-ink-850 px-3 text-[12px] text-ink-200 hover:bg-ink-800"
+                onClick={() => void load(true)}
+                className="ios-control inline-flex h-9 items-center gap-1.5 rounded-[11px] px-3.5 text-[12px] font-medium text-ink-100"
               >
-                <RefreshCw className="h-3.5 w-3.5" /> Refresh
+                <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin-once' : ''}`} /> Refresh
               </button>
             </div>
 
             {/* Filters */}
-            <div className="mt-5 flex flex-wrap items-center gap-2">
-              <div className="flex rounded-[9px] border border-ink-700 bg-ink-950 p-0.5 text-[11.5px]">
-                {(
-                  [
-                    ['all', 'All events'],
-                    ['deployment', 'Deployments'],
-                    ['audit', 'Audit'],
-                    ['login', 'Logins'],
-                  ] as const
-                ).map(([v, label]) => (
-                  <button
-                    key={v}
-                    onClick={() => setKindFilter(v)}
-                    className={`rounded-[7px] px-2.5 py-1 font-medium transition ${
-                      kindFilter === v ? 'bg-ink-100 text-ink-950 font-semibold' : 'text-ink-400 hover:text-ink-100'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-              <div className="flex rounded-[9px] border border-ink-700 bg-ink-950 p-0.5 text-[11.5px]">
-                {(
-                  [
-                    ['all', 'Any status'],
-                    ['active', 'Active'],
-                    ['failed', 'Failed'],
-                  ] as const
-                ).map(([v, label]) => (
-                  <button
-                    key={v}
-                    onClick={() => setStatusFilter(v)}
-                    className={`rounded-[7px] px-2.5 py-1 font-medium transition ${
-                      statusFilter === v ? 'bg-ink-750 text-ink-100' : 'text-ink-500 hover:text-ink-200'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
+            <div className="mt-6 flex flex-wrap items-center gap-2.5">
+              <IosSegmented<'all' | 'deployment' | 'audit' | 'login'>
+                ariaLabel="Filter by event type"
+                variant="solid"
+                size="xs"
+                value={kindFilter}
+                onChange={setKindFilter}
+                options={[
+                  { value: 'all', label: 'All events' },
+                  { value: 'deployment', label: 'Deployments' },
+                  { value: 'audit', label: 'Audit' },
+                  { value: 'login', label: 'Logins' },
+                ]}
+              />
+              <IosSegmented<'all' | 'active' | 'failed'>
+                ariaLabel="Filter by status"
+                variant="subtle"
+                size="xs"
+                value={statusFilter}
+                onChange={setStatusFilter}
+                options={[
+                  { value: 'all', label: 'Any status' },
+                  { value: 'active', label: 'Active' },
+                  { value: 'failed', label: 'Failed' },
+                ]}
+              />
               <select
                 value={projectId}
                 onChange={(e) => setProjectId(e.target.value)}
-                className="h-8 rounded-[8px] border border-ink-700 bg-ink-850 px-2.5 text-[11.5px] text-ink-300"
+                className="ios-input h-9 rounded-[11px] px-2.5 text-[12px] text-ink-200"
               >
                 <option value="">All projects</option>
                 {projects.map((p) => (
@@ -173,122 +170,129 @@ export default function ActivityPage() {
                 ))}
               </select>
               <div className="relative min-w-[180px] flex-1 sm:max-w-[260px]">
-                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-500" />
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-500" />
                 <input
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder="Search events…"
-                  className="h-8 w-full rounded-[8px] border border-ink-700 bg-ink-850 pl-8 pr-2.5 text-[12px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+                  className="ios-input h-9 w-full rounded-[11px] pl-9 pr-3 text-[12.5px]"
                 />
               </div>
             </div>
 
-            {/* Feed */}
-            <div className="mt-5 space-y-2">
+            {/* Feed (iOS Inset Grouped Glass List) */}
+            <div className="mt-5">
               {loading ? (
-                [0, 1, 2, 3].map((i) => (
-                  <div key={i} className="skeleton h-[68px] rounded-[12px] border border-ink-700" />
-                ))
+                <div className="space-y-2.5">
+                  {[0, 1, 2, 3].map((i) => (
+                    <div
+                      key={i}
+                      className="skeleton h-[70px] rounded-[16px] border border-white/[0.08]"
+                    />
+                  ))}
+                </div>
               ) : filtered.length === 0 ? (
-                <div className="rounded-[14px] border border-dashed border-ink-700 py-14 text-center text-[13px] text-ink-500">
+                <div className="ios-panel rounded-[20px] border-dashed !border-white/[0.14] py-14 text-center text-[13px] text-ink-400">
                   No activity events match the selected filters.
                 </div>
               ) : (
-                filtered.map((r) => {
-                  const isDeploy = r.kind === 'deployment';
-                  const isLogin = r.kind === 'login';
-                  const st = statusStyle(r.status);
-                  const dur = isDeploy ? duration(r.started_at, r.finished_at) : null;
-                  const canOpen = Boolean(r.project_id);
+                <div className="ios-panel stagger overflow-hidden rounded-[20px]">
+                  {filtered.map((r, idx) => {
+                    const isDeploy = r.kind === 'deployment';
+                    const isLogin = r.kind === 'login';
+                    const st = statusStyle(r.status);
+                    const dur = isDeploy ? duration(r.started_at, r.finished_at) : null;
+                    const canOpen = Boolean(r.project_id);
 
-                  return (
-                    <div
-                      key={`${r.kind}-${r.id}`}
-                      onClick={() => {
-                        if (!canOpen) return;
-                        const qs = new URLSearchParams();
-                        if (r.environment_id) qs.set('env', r.environment_id);
-                        if (r.service_id && isDeploy) {
-                          qs.set('service', r.service_id);
-                          qs.set('tab', 'deployments');
-                        }
-                        navigate(`/projects/${r.project_id}${qs.toString() ? `?${qs}` : ''}`);
-                      }}
-                      className={`flex items-center justify-between gap-3 rounded-[12px] border border-ink-700 bg-ink-850 px-4 py-3 transition ${
-                        canOpen ? 'cursor-pointer hover:border-brand-400/40 hover:bg-ink-800/90' : ''
-                      }`}
-                    >
-                      <div className="flex min-w-0 items-center gap-3">
-                        <span
-                          className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-[9px] border ${
-                            isLogin
-                              ? r.status === 'login_ok'
-                                ? 'border-ok-900 bg-ok-950 text-ok-300'
-                                : 'border-err-400/30 bg-err-950 text-err-300'
-                              : isDeploy
-                                ? `${st.border} ${st.bg} ${st.text}`
-                                : 'border-brand-400/25 bg-brand-50 text-brand-300'
-                          }`}
-                        >
-                          {isLogin ? (
-                            r.status === 'login_ok' ? (
-                              <CheckCircle2 className="h-4 w-4" />
+                    return (
+                      <div
+                        key={`${r.kind}-${r.id}`}
+                        onClick={() => {
+                          if (!canOpen) return;
+                          const qs = new URLSearchParams();
+                          if (r.environment_id) qs.set('env', r.environment_id);
+                          if (r.service_id && isDeploy) {
+                            qs.set('service', r.service_id);
+                            qs.set('tab', 'deployments');
+                          }
+                          navigate(`/projects/${r.project_id}${qs.toString() ? `?${qs}` : ''}`);
+                        }}
+                        className={`flex items-center justify-between gap-3 px-4 py-3.5 transition ${
+                          idx > 0 ? 'border-t border-white/[0.065]' : ''
+                        } ${canOpen ? 'cursor-pointer hover:bg-white/[0.05]' : ''}`}
+                      >
+                        <div className="flex min-w-0 items-center gap-3">
+                          <span
+                            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-[11px] border shadow-[inset_0_1px_0_rgba(255,255,255,0.1)] ${
+                              isLogin
+                                ? r.status === 'login_ok'
+                                  ? 'border-ok-400/25 bg-ok-950/75 text-ok-300'
+                                  : 'border-err-400/30 bg-err-950/75 text-err-300'
+                                : isDeploy
+                                  ? `${st.border} ${st.bg} ${st.text}`
+                                  : 'border-white/[0.14] bg-white/[0.06] text-white'
+                            }`}
+                          >
+                            {isLogin ? (
+                              r.status === 'login_ok' ? (
+                                <CheckCircle2 className="h-4 w-4" />
+                              ) : (
+                                <XCircle className="h-4 w-4" />
+                              )
+                            ) : isDeploy ? (
+                              <Terminal className="h-4 w-4" />
+                            ) : r.status.includes('var') ? (
+                              <KeyRound className="h-4 w-4" />
                             ) : (
-                              <XCircle className="h-4 w-4" />
-                            )
-                          ) : isDeploy ? (
-                            <Terminal className="h-4 w-4" />
-                          ) : r.status.includes('var') ? (
-                            <KeyRound className="h-4 w-4" />
-                          ) : (
-                            <Shield className="h-4 w-4" />
-                          )}
-                        </span>
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                            <span className="text-[13px] font-semibold text-ink-100">
-                              {r.service_name || r.project_name || r.status}
-                            </span>
-                            {r.project_name && (
-                              <span className="text-[11.5px] text-ink-500">
-                                {r.project_name}
-                                {r.environment_name ? ` · ${r.environment_name}` : ''}
-                              </span>
+                              <Shield className="h-4 w-4" />
                             )}
-                            <span
-                              className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${
-                                isDeploy
-                                  ? `${st.bg} ${st.text} ${st.border}`
-                                  : isLogin
-                                    ? r.status === 'login_ok'
-                                      ? 'border-ok-900 bg-ok-950 text-ok-300'
-                                      : 'border-err-400/30 bg-err-950 text-err-300'
-                                    : 'border-ink-700 bg-ink-800 text-ink-300'
-                              }`}
-                            >
-                              {isLogin ? (r.status === 'login_ok' ? 'Login OK' : 'Login failed') : r.status}
-                            </span>
+                          </span>
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                              <span className="font-display text-[13.5px] font-semibold text-white">
+                                {r.service_name || r.project_name || r.status}
+                              </span>
+                              {r.project_name && (
+                                <span className="text-[11.5px] text-ink-500">
+                                  {r.project_name}
+                                  {r.environment_name ? ` · ${r.environment_name}` : ''}
+                                </span>
+                              )}
+                              <span
+                                className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${
+                                  isDeploy
+                                    ? `${st.bg} ${st.text} ${st.border}`
+                                    : isLogin
+                                      ? r.status === 'login_ok'
+                                        ? 'border-ok-400/25 bg-ok-950/75 text-ok-300'
+                                        : 'border-err-400/30 bg-err-950/75 text-err-300'
+                                      : 'border-white/[0.1] bg-white/[0.05] text-ink-300'
+                                }`}
+                              >
+                                {isLogin ? (r.status === 'login_ok' ? 'Login OK' : 'Login failed') : r.status}
+                              </span>
+                            </div>
+                            {r.detail && (
+                              <p className="mt-0.5 truncate font-mono text-[11px] text-ink-500">
+                                {r.detail}
+                              </p>
+                            )}
                           </div>
-                          {r.detail && (
-                            <p className="mt-0.5 truncate font-mono text-[11px] text-ink-500">
-                              {r.detail}
-                            </p>
+                        </div>
+                        <div className="shrink-0 text-right">
+                          <div className="font-mono text-[11px] text-ink-300 tabular-nums">
+                            {timeAgo(r.at)}
+                          </div>
+                          {dur && (
+                            <div className="font-mono text-[10px] text-ink-500 tabular-nums">
+                              {dur}
+                            </div>
                           )}
                         </div>
                       </div>
-                      <div className="shrink-0 text-right">
-                        <div className="text-[11.5px] text-ink-400 tabular-nums">
-                          {timeAgo(r.at)}
-                        </div>
-                        {dur && (
-                          <div className="font-mono text-[10px] text-ink-500 tabular-nums">
-                            {dur}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })
+                    );
+                  })}
+                </div>
               )}
             </div>
           </div>

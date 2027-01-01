@@ -11,6 +11,8 @@ import {
   X,
 } from 'lucide-react';
 import { wsUrl } from '../api';
+import { useSheetDrag } from '../hooks/useSheetDrag';
+import IosSegmented from './IosSegmented';
 import { useToast } from './Toast';
 
 interface LogLine {
@@ -126,6 +128,7 @@ export default function LogsModal({
 
   const nextId = useRef(1);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const { grabberProps, sheetStyle } = useSheetDrag(onClose);
 
   useEffect(() => {
     setMode(initialMode);
@@ -280,52 +283,52 @@ export default function LogsModal({
 
   return (
     <div
-      className="animate-fade-in fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-2 backdrop-blur-sm sm:p-5"
+      className="animate-backdrop-in fixed inset-0 z-[60] flex items-end justify-center bg-black/68 p-0 backdrop-blur-md sm:items-center sm:p-5"
       onClick={onClose}
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-label={`Logs for ${serviceName}`}
+        style={sheetStyle}
         onClick={(e) => e.stopPropagation()}
-        className="animate-pop-in flex h-[92dvh] w-full max-w-[1040px] flex-col overflow-hidden rounded-[14px] border border-ink-700 bg-ink-950 shadow-[0_28px_80px_rgba(0,0,0,0.75)] sm:h-[84vh]"
+        className="animate-sheet-up sm:animate-pop-in ios-sheet flex h-[92dvh] w-full flex-col overflow-hidden rounded-t-[28px] border-b-0 sm:h-[85vh] sm:max-w-[1060px] sm:rounded-[22px] sm:border-b"
       >
+        <div
+          {...grabberProps}
+          className="flex shrink-0 cursor-grab justify-center pt-2.5 pb-1 active:cursor-grabbing sm:hidden"
+        >
+          <span className="ios-grabber" />
+        </div>
+
         {/* Header */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-ink-700 bg-ink-900 px-3.5 py-2.5 sm:px-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] bg-white/[0.02] px-4 py-2.5 sm:px-5 sm:py-3">
           <div className="flex min-w-0 items-center gap-2.5">
             <span
               className={`h-2 w-2 shrink-0 rounded-full ${
                 connState === 'open'
-                  ? 'bg-ok-400 animate-breathe'
+                  ? 'bg-ok-400 text-ok-400 status-beacon'
                   : connState === 'connecting'
                     ? 'bg-warn-400 animate-breathe'
                     : 'bg-ink-500'
               }`}
             />
-            <span className="truncate font-display text-[14px] font-semibold text-ink-100">
+            <span className="truncate font-display text-[15px] font-semibold tracking-[-0.015em] text-white">
               {serviceName}
             </span>
-            <div className="flex rounded-[8px] border border-ink-700 bg-ink-950 p-0.5 text-[11.5px]">
-              <button
-                onClick={() => setMode('build')}
-                disabled={!deploymentId}
-                className={`rounded-[6px] px-2.5 py-1 font-medium transition disabled:opacity-40 ${
-                  mode === 'build' ? 'bg-ink-100 text-ink-950 font-semibold' : 'text-ink-400 hover:text-ink-100'
-                }`}
-              >
-                Build
-              </button>
-              <button
-                onClick={() => setMode('runtime')}
-                className={`rounded-[6px] px-2.5 py-1 font-medium transition ${
-                  mode === 'runtime' ? 'bg-ink-100 text-ink-950 font-semibold' : 'text-ink-400 hover:text-ink-100'
-                }`}
-              >
-                Runtime
-              </button>
-            </div>
+            <IosSegmented<'build' | 'runtime'>
+              ariaLabel="Log stream mode"
+              variant="solid"
+              size="xs"
+              value={mode}
+              onChange={setMode}
+              options={[
+                { value: 'build', label: 'Build', disabled: !deploymentId },
+                { value: 'runtime', label: 'Runtime' },
+              ]}
+            />
             {mode === 'build' && status && (
-              <span className="hidden rounded-full border border-ink-700 bg-ink-850 px-2 py-0.5 font-mono text-[10px] uppercase text-ink-300 sm:inline">
+              <span className="hidden rounded-full border border-white/[0.1] bg-white/[0.05] px-2.5 py-0.5 font-mono text-[10px] uppercase text-ink-200 sm:inline">
                 {status}
               </span>
             )}
@@ -335,7 +338,7 @@ export default function LogsModal({
               onClick={() => setRetryKey((k) => k + 1)}
               title="Reconnect stream"
               aria-label="Reconnect log stream"
-              className="flex h-8 w-8 items-center justify-center rounded-[8px] border border-ink-700 bg-ink-850 text-ink-300 transition hover:bg-ink-800 hover:text-ink-100"
+              className="ios-control flex h-8 w-8 items-center justify-center rounded-[10px] text-ink-200"
             >
               <RefreshCw className="h-3.5 w-3.5" />
             </button>
@@ -343,7 +346,7 @@ export default function LogsModal({
               onClick={() => void copyVisible()}
               title="Copy visible logs"
               aria-label="Copy visible logs"
-              className="flex h-8 w-8 items-center justify-center rounded-[8px] border border-ink-700 bg-ink-850 text-ink-300 transition hover:bg-ink-800 hover:text-ink-100"
+              className="ios-control flex h-8 w-8 items-center justify-center rounded-[10px] text-ink-200"
             >
               {copied ? <Check className="h-3.5 w-3.5 text-ok-400" /> : <Copy className="h-3.5 w-3.5" />}
             </button>
@@ -351,14 +354,14 @@ export default function LogsModal({
               onClick={downloadLogs}
               title="Download .log file"
               aria-label="Download logs"
-              className="flex h-8 w-8 items-center justify-center rounded-[8px] border border-ink-700 bg-ink-850 text-ink-300 transition hover:bg-ink-800 hover:text-ink-100"
+              className="ios-control flex h-8 w-8 items-center justify-center rounded-[10px] text-ink-200"
             >
               <Download className="h-3.5 w-3.5" />
             </button>
             <button
               onClick={onClose}
               aria-label="Close logs"
-              className="flex h-8 w-8 items-center justify-center rounded-[8px] text-ink-400 transition hover:bg-ink-800 hover:text-ink-100"
+              className="flex h-8 w-8 items-center justify-center rounded-full text-ink-400 transition hover:bg-white/[0.08] hover:text-white"
             >
               <X className="h-4 w-4" />
             </button>
@@ -366,40 +369,34 @@ export default function LogsModal({
         </div>
 
         {/* Filter toolbar */}
-        <div className="flex flex-wrap items-center gap-2 border-b border-ink-700/80 bg-ink-900/70 px-3.5 py-2 sm:px-4">
+        <div className="flex flex-wrap items-center gap-2 border-b border-white/[0.07] bg-black/25 px-4 py-2.5 sm:px-5">
           <div className="relative min-w-[160px] flex-1">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-500" />
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-500" />
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Filter log lines…"
-              className="h-8 w-full rounded-[8px] border border-ink-700 bg-ink-950 pl-8 pr-2.5 text-[12px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+              className="ios-input h-8 w-full rounded-[10px] pl-8 pr-2.5 text-[12px]"
             />
           </div>
-          <div className="flex rounded-[8px] border border-ink-700 bg-ink-950 p-0.5 text-[11px]">
-            {(['all', 'error', 'warn', 'info'] as const).map((lv) => (
-              <button
-                key={lv}
-                onClick={() => setLevelFilter(lv)}
-                className={`rounded-[6px] px-2 py-1 font-medium capitalize transition ${
-                  levelFilter === lv
-                    ? lv === 'error'
-                      ? 'bg-err-950 text-err-300'
-                      : lv === 'warn'
-                        ? 'bg-warn-950 text-warn-300'
-                        : 'bg-ink-750 text-ink-100'
-                    : 'text-ink-500 hover:text-ink-200'
-                }`}
-              >
-                {lv}
-              </button>
-            ))}
-          </div>
+          <IosSegmented<'all' | 'error' | 'warn' | 'info'>
+            ariaLabel="Log level filter"
+            variant="subtle"
+            size="xs"
+            value={levelFilter}
+            onChange={setLevelFilter}
+            options={[
+              { value: 'all', label: 'All' },
+              { value: 'error', label: 'Error' },
+              { value: 'warn', label: 'Warn' },
+              { value: 'info', label: 'Info' },
+            ]}
+          />
           {mode === 'runtime' && (
             <select
               value={streamFilter}
               onChange={(e) => setStreamFilter(e.target.value as any)}
-              className="h-8 rounded-[8px] border border-ink-700 bg-ink-950 px-2 text-[11px] text-ink-300"
+              className="ios-input h-8 rounded-[10px] px-2 text-[11px] text-ink-200"
             >
               <option value="all">stdout + stderr</option>
               <option value="stdout">stdout only</option>
@@ -409,20 +406,20 @@ export default function LogsModal({
           <button
             onClick={() => setWrap((w) => !w)}
             title="Toggle word wrap"
-            className={`inline-flex h-8 items-center gap-1 rounded-[8px] border px-2 text-[11px] transition ${
+            className={`inline-flex h-8 items-center gap-1 rounded-[10px] border px-2.5 text-[11px] transition ${
               wrap
-                ? 'border-brand-400/40 bg-brand-50 text-brand-300'
-                : 'border-ink-700 bg-ink-950 text-ink-400 hover:text-ink-100'
+                ? 'border-white/30 bg-white/[0.12] text-white'
+                : 'border-white/[0.1] bg-white/[0.04] text-ink-400 hover:text-white'
             }`}
           >
             <WrapText className="h-3.5 w-3.5" />
           </button>
           <button
             onClick={() => setShowTs((t) => !t)}
-            className={`h-8 rounded-[8px] border px-2 font-mono text-[10.5px] transition ${
+            className={`h-8 rounded-[10px] border px-2.5 font-mono text-[10.5px] font-medium transition ${
               showTs
-                ? 'border-brand-400/40 bg-brand-50 text-brand-300'
-                : 'border-ink-700 bg-ink-950 text-ink-400 hover:text-ink-100'
+                ? 'border-white/30 bg-white/[0.12] text-white'
+                : 'border-white/[0.1] bg-white/[0.04] text-ink-400 hover:text-white'
             }`}
           >
             TS
@@ -431,7 +428,7 @@ export default function LogsModal({
             onClick={() => (mode === 'build' ? setBuildLines([]) : setRunLines([]))}
             title="Clear buffer"
             aria-label="Clear log buffer"
-            className="flex h-8 w-8 items-center justify-center rounded-[8px] border border-ink-700 bg-ink-950 text-ink-400 transition hover:text-ink-100"
+            className="ios-control flex h-8 w-8 items-center justify-center rounded-[10px] text-ink-300"
           >
             <Trash2 className="h-3.5 w-3.5" />
           </button>
@@ -441,7 +438,7 @@ export default function LogsModal({
         <div
           ref={scrollRef}
           onScroll={handleScroll}
-          className="relative flex-1 overflow-auto bg-[#060608] p-3 font-mono text-[11.5px] leading-[1.6] sm:p-4"
+          className="ios-scroll relative flex-1 overflow-auto bg-[#000000] p-3.5 font-mono text-[11.5px] leading-[1.62] sm:p-4"
         >
           {filtered.length === 0 ? (
             <div className="flex h-full items-center justify-center text-[12.5px] text-ink-500">
@@ -459,7 +456,7 @@ export default function LogsModal({
               return (
                 <div
                   key={l.id}
-                  className={`flex gap-2.5 rounded px-1 hover:bg-ink-900/70 ${
+                  className={`flex gap-2.5 rounded px-1.5 py-[1px] hover:bg-white/[0.04] ${
                     wrap ? 'whitespace-pre-wrap break-all' : 'whitespace-pre'
                   }`}
                 >
@@ -476,10 +473,10 @@ export default function LogsModal({
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between border-t border-ink-700 bg-ink-900 px-3.5 py-2 text-[11px] text-ink-500 sm:px-4">
-          <span>
+        <div className="flex items-center justify-between border-t border-white/[0.08] bg-white/[0.02] px-4 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] text-[11px] text-ink-400 sm:px-5 sm:py-2.5">
+          <span className="font-mono tabular-nums">
             {filtered.length} / {lines.length} lines ·{' '}
-            <span className={connState === 'open' ? 'text-ok-400' : 'text-ink-400'}>
+            <span className={connState === 'open' ? 'text-ok-300' : 'text-ink-400'}>
               {connState === 'open' ? 'live' : connState}
             </span>
           </span>
@@ -490,10 +487,10 @@ export default function LogsModal({
                 scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
               }
             }}
-            className={`inline-flex items-center gap-1 rounded-[7px] px-2 py-1 font-medium transition ${
+            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-medium transition ${
               follow
-                ? 'bg-ok-950 text-ok-300'
-                : 'border border-ink-700 bg-ink-850 text-ink-200 hover:bg-ink-800'
+                ? 'border-ok-400/28 bg-ok-950/75 text-ok-300'
+                : 'ios-control text-ink-100'
             }`}
           >
             <ArrowDown className="h-3 w-3" /> {follow ? 'Following live' : 'Jump to bottom'}

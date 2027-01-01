@@ -87,17 +87,21 @@ function ServiceNode({ data }: NodeProps<Node<ServiceNodeData>>) {
 
   return (
     <div
-      className={`node-card group relative w-[282px] rounded-[18px] border bg-gradient-to-b from-[#1a1a1f]/95 to-[#111114]/95 px-4 py-3.5 text-left backdrop-blur-2xl transition-all duration-300 ${
+      className={`group relative w-[286px] rounded-[20px] border bg-gradient-to-b from-[#0f1310]/96 to-[#000000]/96 px-4 py-3.5 text-left backdrop-blur-2xl transition-all duration-300 ${
+        isBuilding ? 'node-building' : 'node-card'
+      } ${
         selected
-          ? 'border-white/90 shadow-[0_0_0_1px_rgba(255,255,255,0.45),0_26px_62px_rgba(255,255,255,0.12),inset_0_1px_0_rgba(255,255,255,0.28)]'
-          : 'border-white/[0.11] shadow-[0_18px_44px_rgba(0,0,0,0.66),inset_0_1px_0_rgba(255,255,255,0.1)] hover:-translate-y-[3px] hover:border-white/25 hover:shadow-[0_26px_58px_rgba(0,0,0,0.74),inset_0_1px_0_rgba(255,255,255,0.18)]'
+          ? 'border-[#cad6cb]/85 shadow-[0_0_0_1px_rgba(156,178,158,0.45),0_28px_68px_rgba(156,178,158,0.14),inset_0_1px_0_rgba(202,214,203,0.3)]'
+          : isBuilding
+            ? 'border-warn-400/40'
+            : 'border-white/[0.11] shadow-[0_18px_44px_rgba(0,0,0,0.74),inset_0_1px_0_rgba(255,255,255,0.12)] hover:-translate-y-[3px] hover:border-[#9cb29e]/32 hover:shadow-[0_26px_58px_rgba(0,0,0,0.84),inset_0_1px_0_rgba(202,214,203,0.2)]'
       }`}
     >
       <Handle type="target" position={Position.Left} className="!-left-[5px]" />
       <Handle type="target" position={Position.Top} className="!-top-[5px]" />
 
-      {/* Hover quick actions */}
-      <div className="pointer-events-none absolute -top-10 right-1 flex translate-y-1.5 items-center gap-0.5 rounded-[10px] border border-white/15 bg-ink-900/95 p-0.5 opacity-0 shadow-2xl backdrop-blur-xl transition-all duration-200 group-hover:pointer-events-auto group-hover:translate-y-0 group-hover:opacity-100">
+      {/* Hover quick actions (Liquid Glass capsule) */}
+      <div className="pointer-events-none absolute -top-11 right-1 flex translate-y-2 items-center gap-0.5 rounded-[12px] border border-[#9cb29e]/22 bg-[#0b0e0b]/94 p-1 opacity-0 shadow-[0_14px_34px_rgba(0,0,0,0.76),inset_0_1px_0_rgba(202,214,203,0.18)] backdrop-blur-2xl transition-all duration-200 group-hover:pointer-events-auto group-hover:translate-y-0 group-hover:opacity-100">
         {domain && (
           <a
             href={`https://${domain}`}
@@ -226,7 +230,7 @@ function FlowEdge({ id, sourceX, sourceY, targetX, targetY, sourcePosition, targ
       path={path}
       className={selected ? 'edge-flow' : 'edge-flow opacity-75'}
       style={{
-        stroke: selected ? '#ffffff' : '#5e5e68',
+        stroke: selected ? '#9cb29e' : 'rgba(156, 178, 158, 0.56)',
         strokeWidth: selected ? 2 : 1.5,
         strokeDasharray: '6 5',
       }}
@@ -450,7 +454,7 @@ function ProjectCanvasInner() {
         selected: selectedIds.has(e.id),
         markerEnd: {
           type: MarkerType.ArrowClosed,
-          color: selectedIds.has(e.id) ? '#ffffff' : '#5e5e68',
+          color: selectedIds.has(e.id) ? '#cad6cb' : '#9cb29e',
           width: 14,
           height: 14,
         },
@@ -708,12 +712,19 @@ function ProjectCanvasInner() {
   return (
     <div className="relative flex h-full flex-col overflow-hidden text-ink-100">
       {/* Top Bar */}
-      <header className="relative z-30 flex h-[54px] shrink-0 items-center justify-between gap-2 border-b border-white/[0.08] bg-ink-950/75 px-3 backdrop-blur-2xl sm:px-4">
+      <header
+        className="relative z-30 flex min-h-[56px] shrink-0 items-center justify-between gap-2 border-b border-white/[0.08] bg-ink-950/78 pb-2 backdrop-blur-2xl"
+        style={{
+          paddingTop: 'max(8px, env(safe-area-inset-top))',
+          paddingLeft: 'max(12px, env(safe-area-inset-left))',
+          paddingRight: 'max(12px, env(safe-area-inset-right))',
+        }}
+      >
         <div className="flex min-w-0 items-center gap-2 sm:gap-2.5">
           <button
             onClick={() => navigate('/')}
             title="Back to Projects"
-            className="flex items-center gap-1.5 rounded-[8px] p-1 text-ink-400 transition hover:bg-ink-850 hover:text-ink-100"
+            className="flex items-center gap-1.5 rounded-[10px] p-1.5 text-ink-300 transition hover:bg-white/[0.07] hover:text-white"
           >
             <ChevronLeft className="h-4 w-4" />
             <span className="hidden sm:inline-flex">
@@ -731,7 +742,7 @@ function ProjectCanvasInner() {
                 if (e.key === 'Enter') void saveRename();
                 if (e.key === 'Escape') setRenaming(false);
               }}
-              className="h-8 w-[150px] rounded-[7px] border border-brand-400 bg-ink-850 px-2 font-display text-[14px] font-semibold text-ink-100 sm:w-[200px]"
+              className="ios-input h-8 w-[150px] rounded-[9px] px-2.5 font-display text-[14px] font-semibold text-white sm:w-[200px]"
             />
           ) : (
             <button
@@ -741,38 +752,38 @@ function ProjectCanvasInner() {
                 setRenaming(true);
               }}
               title="Click to rename project"
-              className="max-w-[155px] truncate rounded-[7px] px-1.5 py-1 font-display text-[15px] font-semibold tracking-[-0.015em] text-ink-100 hover:bg-ink-850 sm:max-w-[210px] sm:text-[14.5px]"
+              className="max-w-[155px] truncate rounded-[9px] px-2 py-1 font-display text-[15px] font-semibold tracking-[-0.02em] text-white transition hover:bg-white/[0.07] sm:max-w-[210px] sm:text-[15px]"
             >
               {canvas?.project.name || '…'}
             </button>
           )}
 
-          <span className="h-5 w-px bg-ink-700" />
+          <span className="h-5 w-px bg-white/10" />
 
           {/* Environment dropdown */}
           <div className="relative">
             <button
               onClick={() => setEnvMenuOpen((v) => !v)}
-              className="flex h-8 items-center gap-1.5 rounded-[8px] border border-ink-700 bg-ink-850 px-2.5 text-[12px] font-medium text-ink-200 hover:bg-ink-800"
+              className="ios-control flex h-8 items-center gap-1.5 rounded-[10px] px-2.5 text-[12px] font-medium text-ink-100"
             >
-              <span className="h-1.5 w-1.5 rounded-full bg-ok-400" />
+              <span className="h-1.5 w-1.5 rounded-full bg-ok-400 text-ok-400 status-beacon" />
               <span className="max-w-[90px] truncate sm:max-w-[140px]">
                 {canvas?.environment.name || 'production'}
               </span>
-              <ChevronDown className="h-3.5 w-3.5 text-ink-500" />
+              <ChevronDown className="h-3.5 w-3.5 text-ink-400" />
             </button>
             {envMenuOpen && canvas && (
               <div
                 onMouseLeave={() => setEnvMenuOpen(false)}
-                className="animate-slide-down absolute left-0 top-10 z-50 w-[210px] rounded-[11px] border border-ink-700 bg-ink-850 p-1.5 shadow-2xl"
+                className="animate-slide-down ios-sheet absolute left-0 top-10 z-50 w-[220px] rounded-[16px] p-1.5"
               >
                 {canvas.environments.map((env) => (
                   <div
                     key={env.id}
-                    className={`flex items-center justify-between rounded-[8px] px-2.5 py-1.5 text-[12.5px] ${
+                    className={`flex items-center justify-between rounded-[10px] px-2.5 py-1.5 text-[12.5px] transition ${
                       env.id === canvas.environment.id
-                        ? 'bg-brand-50/70 text-ink-100'
-                        : 'text-ink-300 hover:bg-ink-800'
+                        ? 'bg-white/[0.11] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.14)]'
+                        : 'text-ink-300 hover:bg-white/[0.06] hover:text-white'
                     }`}
                   >
                     <button
@@ -791,7 +802,7 @@ function ProjectCanvasInner() {
                           setEnvMenuOpen(false);
                           setDeleteEnvTarget({ id: env.id, name: env.name });
                         }}
-                        className="rounded p-0.5 text-ink-500 hover:text-err-300"
+                        className="rounded p-0.5 text-ink-500 transition hover:text-err-300"
                       >
                         <Trash2 className="h-3 w-3" />
                       </button>
@@ -803,7 +814,7 @@ function ProjectCanvasInner() {
                     setEnvMenuOpen(false);
                     setCreateEnvOpen(true);
                   }}
-                  className="mt-1 flex w-full items-center gap-1.5 rounded-[8px] border-t border-ink-700 px-2.5 py-2 text-[12px] font-medium text-brand-300 hover:bg-ink-800"
+                  className="mt-1 flex w-full items-center gap-1.5 rounded-[10px] border-t border-white/[0.08] px-2.5 py-2 text-[12px] font-medium text-white transition hover:bg-white/[0.07]"
                 >
                   <Plus className="h-3.5 w-3.5" /> New environment
                 </button>
@@ -869,8 +880,8 @@ function ProjectCanvasInner() {
               key={t.id}
               data-active={activeTopTab === t.id}
               onClick={t.onClick}
-              className={`tab-underline relative flex h-full items-center text-[13px] font-medium transition ${
-                activeTopTab === t.id ? 'text-ink-100' : 'text-ink-400 hover:text-ink-100'
+              className={`tab-underline relative flex h-[40px] items-center text-[13px] font-medium transition ${
+                activeTopTab === t.id ? 'text-white' : 'text-ink-400 hover:text-white'
               }`}
             >
               {t.label}
@@ -882,11 +893,11 @@ function ProjectCanvasInner() {
         <div className="flex items-center gap-1.5 sm:gap-2">
           <button
             onClick={() => setPaletteOpen(true)}
-            className="hidden h-8 items-center gap-2 rounded-[8px] border border-ink-700 bg-ink-850 px-2 text-[12px] text-ink-400 transition hover:border-ink-600 hover:text-ink-100 sm:px-2.5 md:flex"
+            className="ios-control hidden h-8 items-center gap-2 rounded-[10px] px-2.5 text-[12px] text-ink-300 md:flex"
           >
             <Search className="h-3.5 w-3.5" />
             <span className="hidden md:inline">Quick actions</span>
-            <kbd className="hidden rounded border border-ink-700 bg-ink-800 px-1 py-0.5 font-mono text-[9.5px] md:inline">
+            <kbd className="hidden rounded-[5px] border border-white/12 bg-white/[0.06] px-1.5 py-0.5 font-mono text-[9.5px] text-ink-300 md:inline">
               ⌘K
             </kbd>
           </button>
@@ -894,7 +905,7 @@ function ProjectCanvasInner() {
           <button
             onClick={() => void shareLink()}
             title="Share project link"
-            className="hidden h-8 items-center gap-1.5 rounded-[8px] border border-ink-700 bg-ink-850 px-2.5 text-[12px] text-ink-300 hover:bg-ink-800 sm:inline-flex"
+            className="ios-control hidden h-8 w-8 items-center justify-center rounded-[10px] text-ink-200 sm:inline-flex"
           >
             <Share2 className="h-3.5 w-3.5" />
           </button>
@@ -904,7 +915,7 @@ function ProjectCanvasInner() {
               setNewSource('repo');
               setNewOpen(true);
             }}
-            className="btn-primary btn-sheen hidden h-8 items-center gap-1 rounded-[9px] px-3 text-[12px] font-semibold text-ink-950 md:inline-flex"
+            className="btn-primary btn-sheen hidden h-8 items-center gap-1 rounded-[10px] px-3 text-[12px] font-semibold text-ink-950 md:inline-flex"
           >
             <Plus className="h-3.5 w-3.5" /> Create
           </button>
@@ -914,17 +925,17 @@ function ProjectCanvasInner() {
             <button
               onClick={() => setUserMenuOpen((v) => !v)}
               aria-label="Workspace menu"
-              className="flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br from-brand-400/35 to-brand-600/35 text-[12px] font-semibold text-brand-300 ring-1 ring-brand-400/30"
+              className="ios-control flex h-8 w-8 items-center justify-center rounded-full text-[12px] font-semibold text-white"
             >
               {userInitial}
             </button>
             {userMenuOpen && (
               <div
                 onMouseLeave={() => setUserMenuOpen(false)}
-                className="animate-slide-down absolute right-0 top-10 z-50 w-[196px] rounded-[11px] border border-ink-700 bg-ink-850 p-1.5 shadow-2xl"
+                className="animate-slide-down ios-sheet absolute right-0 top-10 z-50 w-[204px] rounded-[16px] p-1.5"
               >
-                <div className="border-b border-ink-700 px-2.5 py-1.5 text-[11px] text-ink-500">
-                  Signed in as <strong className="text-ink-200">{user?.user || 'admin'}</strong>
+                <div className="border-b border-white/[0.08] px-2.5 py-2 text-[11px] text-ink-500">
+                  Signed in as <strong className="text-white">{user?.user || 'admin'}</strong>
                 </div>
                 {[
                   { label: 'Projects', path: '/', icon: Box },
@@ -942,9 +953,9 @@ function ProjectCanvasInner() {
                         setUserMenuOpen(false);
                         navigate(m.path);
                       }}
-                      className="flex w-full items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-[12px] text-ink-300 hover:bg-ink-800 hover:text-ink-100"
+                      className="flex w-full items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-[12px] text-ink-300 transition hover:bg-white/[0.07] hover:text-white"
                     >
-                      <Icon className="h-3.5 w-3.5 text-ink-500" /> {m.label}
+                      <Icon className="h-3.5 w-3.5 text-ink-400" /> {m.label}
                     </button>
                   );
                 })}
@@ -953,13 +964,13 @@ function ProjectCanvasInner() {
                     setUserMenuOpen(false);
                     setShortcutsOpen(true);
                   }}
-                  className="flex w-full items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-[12px] text-ink-300 hover:bg-ink-800 hover:text-ink-100"
+                  className="flex w-full items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-[12px] text-ink-300 transition hover:bg-white/[0.07] hover:text-white"
                 >
-                  <Keyboard className="h-3.5 w-3.5 text-ink-500" /> Shortcuts (?)
+                  <Keyboard className="h-3.5 w-3.5 text-ink-400" /> Shortcuts (?)
                 </button>
                 <button
                   onClick={() => void logout()}
-                  className="mt-1 flex w-full items-center gap-2 rounded-[7px] border-t border-ink-700 px-2.5 py-2 text-[12px] text-err-300 hover:bg-err-950/60"
+                  className="mt-1 flex w-full items-center gap-2.5 rounded-[10px] border-t border-white/[0.08] px-2.5 py-2 text-[12px] text-err-300 transition hover:bg-err-950/65"
                 >
                   <LogOut className="h-3.5 w-3.5" /> Sign out
                 </button>
@@ -1004,16 +1015,16 @@ function ProjectCanvasInner() {
             {showMinimap && (
               <MiniMap
                 position="bottom-right"
-                nodeColor="#f5f5f7"
-                maskColor="rgba(9,9,11,0.78)"
-                className="!rounded-[12px] !border !border-ink-700 !bg-ink-900"
+                nodeColor="#9cb29e"
+                maskColor="rgba(0, 0, 0, 0.78)"
+                className="!rounded-[14px] !border !border-[#9cb29e]/22 !bg-ink-950/88 !shadow-[0_14px_34px_rgba(0,0,0,0.76)] !backdrop-blur-xl"
               />
             )}
           </ReactFlow>
         </div>
 
         {/* Floating left canvas toolbar */}
-        <div className="glass absolute left-3 top-3 z-20 flex flex-col overflow-hidden rounded-[11px] sm:left-4 sm:top-4">
+        <div className="ios-panel absolute left-3 top-3 z-20 flex flex-col overflow-hidden rounded-[15px] sm:left-4 sm:top-4">
           {[
             { icon: Maximize2, title: 'Fit view (F)', onClick: () => rf.fitView(MANUAL_FIT_OPTIONS) },
             { icon: Plus, title: 'Zoom in', onClick: () => rf.zoomIn({ duration: 180 }) },
@@ -1033,10 +1044,10 @@ function ProjectCanvasInner() {
                 onClick={btn.onClick}
                 title={btn.title}
                 aria-label={btn.title}
-                className={`flex h-9 w-9 items-center justify-center border-b border-ink-700/60 transition last:border-b-0 ${
+                className={`flex h-9 w-9 items-center justify-center border-b border-white/[0.07] transition last:border-b-0 ${
                   btn.active
-                    ? 'bg-brand-50 text-brand-300'
-                    : 'text-ink-300 hover:bg-ink-800 hover:text-ink-100'
+                    ? 'bg-white/[0.16] text-white'
+                    : 'text-ink-300 hover:bg-white/[0.08] hover:text-white'
                 }`}
               >
                 <Icon className="h-4 w-4" />
@@ -1048,21 +1059,21 @@ function ProjectCanvasInner() {
         {/* Empty Canvas State */}
         {canvas && canvas.services.length === 0 && (
           <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center p-4">
-            <div className="glass pointer-events-auto w-full max-w-[440px] rounded-[16px] p-6 text-center">
-              <Logo size={36} className="mx-auto" />
-              <h2 className="mt-3 font-display text-[20px] font-semibold text-ink-100">
+            <div className="animate-pop-in ios-sheet pointer-events-auto w-full max-w-[450px] rounded-[24px] p-6 text-center">
+              <Logo size={38} className="mx-auto" />
+              <h2 className="mt-3.5 font-display text-[22px] font-semibold tracking-[-0.025em] text-white">
                 Add your first service
               </h2>
               <p className="mt-1 text-[13px] text-ink-400">
                 Deploy a Git repository, pull a Docker image, or spin up a managed database in seconds.
               </p>
-              <div className="mt-5 grid grid-cols-1 gap-2 sm:grid-cols-3">
+              <div className="mt-5 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                 <button
                   onClick={() => {
                     setNewSource('repo');
                     setNewOpen(true);
                   }}
-                  className="flex flex-col items-center gap-1.5 rounded-[11px] border border-ink-700 bg-ink-850 p-3 text-[12px] font-medium text-ink-100 transition hover:border-brand-400/50 hover:bg-ink-800"
+                  className="ios-control flex flex-col items-center gap-1.5 rounded-[14px] p-3.5 text-[12px] font-medium text-white"
                 >
                   <GitBranch className="h-4 w-4 text-info-300" /> Git Repo
                 </button>
@@ -1071,16 +1082,16 @@ function ProjectCanvasInner() {
                     setNewSource('image');
                     setNewOpen(true);
                   }}
-                  className="flex flex-col items-center gap-1.5 rounded-[11px] border border-ink-700 bg-ink-850 p-3 text-[12px] font-medium text-ink-100 transition hover:border-brand-400/50 hover:bg-ink-800"
+                  className="ios-control flex flex-col items-center gap-1.5 rounded-[14px] p-3.5 text-[12px] font-medium text-white"
                 >
-                  <Box className="h-4 w-4 text-brand-300" /> Image
+                  <Box className="h-4 w-4 text-white" /> Image
                 </button>
                 <button
                   onClick={() => {
                     setNewSource('template');
                     setNewOpen(true);
                   }}
-                  className="flex flex-col items-center gap-1.5 rounded-[11px] border border-ink-700 bg-ink-850 p-3 text-[12px] font-medium text-ink-100 transition hover:border-brand-400/50 hover:bg-ink-800"
+                  className="ios-control flex flex-col items-center gap-1.5 rounded-[14px] p-3.5 text-[12px] font-medium text-white"
                 >
                   <Database className="h-4 w-4 text-ok-300" /> Database
                 </button>
@@ -1091,27 +1102,27 @@ function ProjectCanvasInner() {
 
         {/* Collapsible Glass Activity Panel */}
         {canvas && canvas.services.length > 0 && !selectedServiceId && !settingsOpen && (
-          <div className="glass absolute right-3 top-3 z-20 hidden w-[290px] overflow-hidden rounded-[13px] md:block sm:right-4 sm:top-4">
+          <div className="ios-panel absolute right-3 top-3 z-20 hidden w-[294px] overflow-hidden rounded-[18px] md:block sm:right-4 sm:top-4">
             <button
               onClick={() => setActivityOpen((v) => !v)}
-              className="flex w-full items-center justify-between px-3.5 py-2.5 text-[12.5px] font-semibold text-ink-100"
+              className="flex w-full items-center justify-between px-4 py-3 text-[12.5px] font-semibold text-white transition hover:bg-white/[0.03]"
             >
               <span className="flex items-center gap-2">
-                <Activity className="h-3.5 w-3.5 text-brand-300" /> Activity
-                <span className="rounded bg-ink-750 px-1.5 py-0.5 font-mono text-[9.5px] text-ink-400">
+                <Activity className="h-3.5 w-3.5 text-ink-200" /> Activity
+                <span className="rounded-full border border-white/[0.1] bg-white/[0.06] px-2 py-0.5 font-mono text-[9.5px] text-ink-300 tabular-nums">
                   {activityRows.length}
                 </span>
               </span>
               {activityOpen ? (
-                <ChevronUp className="h-3.5 w-3.5 text-ink-500" />
+                <ChevronUp className="h-3.5 w-3.5 text-ink-400" />
               ) : (
-                <ChevronDown className="h-3.5 w-3.5 text-ink-500" />
+                <ChevronDown className="h-3.5 w-3.5 text-ink-400" />
               )}
             </button>
             {activityOpen && (
-              <div className="max-h-[300px] space-y-0.5 overflow-y-auto border-t border-ink-700/60 p-2">
+              <div className="ios-scroll max-h-[300px] space-y-0.5 overflow-y-auto border-t border-white/[0.07] p-2">
                 {activityRows.length === 0 ? (
-                  <p className="py-4 text-center text-[11.5px] text-ink-500">No deployments yet.</p>
+                  <p className="py-5 text-center text-[11.5px] text-ink-500">No deployments yet.</p>
                 ) : (
                   activityRows.slice(0, 8).map((d) => {
                     const st = statusStyle(d.status);
@@ -1122,15 +1133,19 @@ function ProjectCanvasInner() {
                           setSelectedServiceId(d.service_id);
                           setInspectorTab('deployments');
                         }}
-                        className="flex w-full items-start gap-2.5 rounded-[8px] px-2.5 py-2 text-left transition hover:bg-ink-800/80"
+                        className="flex w-full items-start gap-2.5 rounded-[11px] px-2.5 py-2 text-left transition hover:bg-white/[0.06]"
                       >
                         <span
                           className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${st.dot} ${
-                            ['building', 'deploying', 'queued'].includes(d.status) ? 'animate-breathe' : ''
+                            ['building', 'deploying', 'queued'].includes(d.status)
+                              ? 'animate-breathe'
+                              : d.status === 'active'
+                                ? 'status-beacon text-ok-400'
+                                : ''
                           }`}
                         />
                         <div className="min-w-0 flex-1">
-                          <div className="truncate text-[12px] font-medium text-ink-100">
+                          <div className="truncate text-[12px] font-medium text-white">
                             {d.service_name || 'service'}
                           </div>
                           <div className="truncate text-[11px] text-ink-400">
@@ -1148,38 +1163,44 @@ function ProjectCanvasInner() {
 
         {/* Bottom Status Bar */}
         <div className="pointer-events-none absolute bottom-3 left-3 right-3 z-10 hidden items-center justify-between text-[11px] text-ink-500 sm:flex">
-          <div className="glass pointer-events-auto flex items-center gap-2 rounded-full px-3 py-1">
-            <span className="h-1.5 w-1.5 rounded-full bg-ok-400" />
-            <span className="font-medium text-ink-200">{canvas?.environment.name || 'production'}</span>
+          <div className="ios-panel pointer-events-auto flex items-center gap-2 rounded-full px-3.5 py-1.5">
+            <span className="h-1.5 w-1.5 rounded-full bg-ok-400 text-ok-400 status-beacon" />
+            <span className="font-medium text-white">{canvas?.environment.name || 'production'}</span>
             <span className="font-mono text-ink-500">*.railway.internal</span>
-            <span className="mx-1 h-3 w-px bg-ink-700" />
+            <span className="mx-1 h-3 w-px bg-white/12" />
             <button
               onClick={() => setSnapToGrid((v) => !v)}
-              className={`font-mono text-[10px] ${snapToGrid ? 'text-brand-300' : 'text-ink-500 hover:text-ink-300'}`}
+              className={`font-mono text-[10px] transition ${
+                snapToGrid ? 'text-white' : 'text-ink-500 hover:text-ink-200'
+              }`}
             >
               snap:{snapToGrid ? 'on' : 'off'}
             </button>
           </div>
-          <span className="hidden lg:inline">
+          <span className="hidden rounded-full bg-black/35 px-3 py-1 backdrop-blur-md lg:inline">
             Drag handle → handle to link · Select link + Backspace to delete · Press ? for shortcuts
           </span>
         </div>
 
         {/* Phone Floating iOS Project Dock */}
         <div
-          className="fixed inset-x-0 z-30 flex justify-center px-3 lg:hidden"
-          style={{ bottom: 'max(12px, env(safe-area-inset-bottom))' }}
+          className="animate-dock-in pointer-events-none fixed inset-x-0 z-30 flex justify-center lg:hidden"
+          style={{
+            bottom: 'max(12px, env(safe-area-inset-bottom))',
+            paddingLeft: 'max(12px, env(safe-area-inset-left))',
+            paddingRight: 'max(12px, env(safe-area-inset-right))',
+          }}
         >
           <nav
             aria-label="Project mobile dock"
-            className="ios-dock flex w-full max-w-[400px] items-center justify-between gap-1 rounded-[26px] p-1.5"
+            className="ios-dock pointer-events-auto flex w-full max-w-[410px] items-center justify-between gap-1 rounded-[28px] p-1.5"
           >
             <button
               onClick={() => navigate('/')}
-              className="dock-item flex flex-1 flex-col items-center gap-0.5 rounded-[19px] py-2 text-ink-400 hover:text-white"
+              className="dock-item flex flex-1 flex-col items-center gap-1 rounded-[20px] py-2 text-ink-400 hover:text-white"
             >
               <ChevronLeft className="h-[18px] w-[18px]" />
-              <span className="text-[9.5px] font-medium leading-none">Home</span>
+              <span className="text-[10px] font-medium leading-none">Home</span>
             </button>
             <button
               onClick={() => {
@@ -1187,35 +1208,35 @@ function ProjectCanvasInner() {
                 setSelectedServiceId(null);
                 rf.fitView(MANUAL_FIT_OPTIONS);
               }}
-              className={`dock-item flex flex-1 flex-col items-center gap-0.5 rounded-[19px] py-2 transition ${
+              className={`dock-item flex flex-1 flex-col items-center gap-1 rounded-[20px] py-2 transition ${
                 !selectedServiceId && !settingsOpen
-                  ? 'bg-white/[0.14] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
+                  ? 'bg-white/[0.16] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.28)]'
                   : 'text-ink-400 hover:text-white'
               }`}
             >
               <LayoutGrid className="h-[18px] w-[18px]" />
-              <span className="text-[9.5px] font-medium leading-none">Canvas</span>
+              <span className="text-[10px] font-medium leading-none">Canvas</span>
             </button>
             <button
               onClick={() => setPaletteOpen(true)}
-              className="dock-item flex flex-1 flex-col items-center gap-0.5 rounded-[19px] py-2 text-ink-400 hover:text-white"
+              className="dock-item flex flex-1 flex-col items-center gap-1 rounded-[20px] py-2 text-ink-400 hover:text-white"
             >
               <Search className="h-[18px] w-[18px]" />
-              <span className="text-[9.5px] font-medium leading-none">Jump</span>
+              <span className="text-[10px] font-medium leading-none">Jump</span>
             </button>
             <button
               onClick={() => {
                 setSelectedServiceId(null);
                 setSettingsOpen(true);
               }}
-              className={`dock-item flex flex-1 flex-col items-center gap-0.5 rounded-[19px] py-2 transition ${
+              className={`dock-item flex flex-1 flex-col items-center gap-1 rounded-[20px] py-2 transition ${
                 settingsOpen
-                  ? 'bg-white/[0.14] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
+                  ? 'bg-white/[0.16] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.28)]'
                   : 'text-ink-400 hover:text-white'
               }`}
             >
               <Settings className="h-[18px] w-[18px]" />
-              <span className="text-[9.5px] font-medium leading-none">Settings</span>
+              <span className="text-[10px] font-medium leading-none">Settings</span>
             </button>
             <button
               onClick={() => {
@@ -1223,7 +1244,7 @@ function ProjectCanvasInner() {
                 setNewOpen(true);
               }}
               aria-label="Add service"
-              className="btn-primary flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-ink-950 shadow-[0_4px_16px_rgba(255,255,255,0.25)]"
+              className="btn-primary flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-ink-950 shadow-[0_4px_20px_rgba(156,178,158,0.36)]"
             >
               <Plus className="h-5 w-5 stroke-[2.3]" />
             </button>
@@ -1376,7 +1397,7 @@ function ProjectCanvasInner() {
       {/* Keyboard shortcuts modal */}
       {shortcutsOpen && (
         <div
-          className="animate-fade-in fixed inset-0 z-[70] flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm"
+          className="animate-backdrop-in fixed inset-0 z-[70] flex items-end justify-center bg-black/62 p-0 backdrop-blur-md sm:items-center sm:p-4"
           onClick={() => setShortcutsOpen(false)}
         >
           <div
@@ -1384,13 +1405,20 @@ function ProjectCanvasInner() {
             aria-modal="true"
             aria-label="Keyboard shortcuts"
             onClick={(e) => e.stopPropagation()}
-            className="animate-pop-in w-full max-w-[380px] rounded-[14px] border border-ink-700 bg-ink-850 p-5 shadow-2xl"
+            className="animate-sheet-up sm:animate-pop-in ios-sheet w-full rounded-t-[28px] border-b-0 px-5 pt-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:max-w-[400px] sm:rounded-[22px] sm:border-b sm:p-6"
           >
+            <div className="mb-3 flex justify-center sm:hidden">
+              <span className="ios-grabber" />
+            </div>
             <div className="flex items-center justify-between">
-              <h2 className="font-display text-[16px] font-semibold text-ink-100">
+              <h2 className="font-display text-[17px] font-semibold tracking-[-0.02em] text-white">
                 Keyboard shortcuts
               </h2>
-              <button onClick={() => setShortcutsOpen(false)} className="text-ink-400 hover:text-ink-100">
+              <button
+                onClick={() => setShortcutsOpen(false)}
+                aria-label="Close shortcuts"
+                className="flex h-8 w-8 items-center justify-center rounded-full text-ink-400 transition hover:bg-white/[0.08] hover:text-white"
+              >
                 <X className="h-4 w-4" />
               </button>
             </div>
@@ -1404,9 +1432,12 @@ function ProjectCanvasInner() {
                 ['Esc', 'Close drawer / modal'],
                 ['?', 'Toggle this cheat sheet'],
               ].map(([k, desc]) => (
-                <div key={k} className="flex items-center justify-between border-b border-ink-700/50 pb-2 last:border-0">
-                  <span className="text-ink-300">{desc}</span>
-                  <kbd className="rounded border border-ink-700 bg-ink-900 px-2 py-0.5 font-mono text-[10.5px] text-brand-300">
+                <div
+                  key={k}
+                  className="flex items-center justify-between border-b border-white/[0.07] pb-2.5 last:border-0 last:pb-0"
+                >
+                  <span className="text-ink-200">{desc}</span>
+                  <kbd className="rounded-[6px] border border-white/12 bg-white/[0.06] px-2 py-0.5 font-mono text-[10.5px] text-white">
                     {k}
                   </kbd>
                 </div>

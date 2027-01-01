@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import { Environment, Project } from '../types';
+import { useSheetDrag } from '../hooks/useSheetDrag';
 import { useToast } from './Toast';
 import { ConfirmDialog, PromptDialog } from './ConfirmDialog';
 
@@ -71,6 +72,7 @@ export default function ProjectSettings({
   const [sharedBaseline, setSharedBaseline] = useState('');
   const [sharedLoading, setSharedLoading] = useState(false);
   const [sharedSaving, setSharedSaving] = useState(false);
+  const { grabberProps, sheetStyle } = useSheetDrag(onClose);
 
   useEffect(() => {
     setName(project.name);
@@ -225,21 +227,25 @@ export default function ProjectSettings({
   return (
     <>
       <div
-        className="animate-fade-in fixed inset-0 z-40 bg-black/50 backdrop-blur-[1px]"
+        className="animate-backdrop-in fixed inset-0 z-40 bg-black/55 backdrop-blur-sm"
         onClick={onClose}
       />
       <aside
         role="dialog"
         aria-modal="true"
         aria-label="Project settings"
-        className="animate-sheet-up md:animate-slide-in-right fixed inset-x-0 bottom-0 z-50 flex max-h-[88dvh] w-full flex-col rounded-t-[28px] border-t border-white/15 bg-[#0d0d10]/95 shadow-[0_-24px_70px_rgba(0,0,0,0.8)] backdrop-blur-2xl md:inset-x-auto md:right-0 md:top-0 md:h-full md:max-h-none md:w-[520px] md:rounded-none md:border-l md:border-t-0 md:border-ink-700 md:shadow-[-28px_0_70px_rgba(0,0,0,0.72)]"
+        style={sheetStyle}
+        className="animate-sheet-up md:animate-slide-in-right ios-drawer fixed inset-x-0 bottom-0 z-50 flex max-h-[88dvh] w-full flex-col rounded-t-[28px] border-t border-white/15 md:inset-x-auto md:right-0 md:top-0 md:h-full md:max-h-none md:w-[530px] md:rounded-none md:border-l md:border-t-0 md:border-white/[0.1]"
       >
-        <div className="flex justify-center pt-2.5 md:hidden">
-          <span className="h-1 w-10 rounded-full bg-white/25" />
+        <div
+          {...grabberProps}
+          className="flex shrink-0 cursor-grab justify-center pt-2.5 pb-1 active:cursor-grabbing md:hidden"
+        >
+          <span className="ios-grabber" />
         </div>
-        <div className="flex items-center justify-between border-b border-ink-700 px-5 py-4">
+        <div className="flex items-center justify-between border-b border-white/[0.08] px-5 py-3.5 md:py-4">
           <div>
-            <h2 className="font-display text-[18px] font-semibold tracking-[-0.015em] text-ink-100">
+            <h2 className="font-display text-[19px] font-semibold tracking-[-0.02em] text-white">
               Project Settings
             </h2>
             <p className="text-[12px] text-ink-500">{project.name}</p>
@@ -247,14 +253,14 @@ export default function ProjectSettings({
           <button
             onClick={onClose}
             aria-label="Close settings"
-            className="flex h-8 w-8 items-center justify-center rounded-[8px] text-ink-400 hover:bg-ink-800 hover:text-ink-100"
+            className="flex h-8 w-8 items-center justify-center rounded-full text-ink-400 transition hover:bg-white/[0.08] hover:text-white"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
         {/* Tabs */}
-        <div className="flex gap-5 border-b border-ink-700 px-5">
+        <div className="flex gap-5 overflow-x-auto border-b border-white/[0.08] px-5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {[
             { id: 'general' as const, label: 'General' },
             { id: 'envs' as const, label: `Environments (${environments.length})` },
@@ -264,8 +270,8 @@ export default function ProjectSettings({
               key={t.id}
               data-active={tab === t.id}
               onClick={() => setTab(t.id)}
-              className={`tab-underline relative py-3 text-[12.5px] font-medium transition ${
-                tab === t.id ? 'text-ink-100' : 'text-ink-400 hover:text-ink-200'
+              className={`tab-underline relative shrink-0 py-3 text-[12.5px] font-medium transition ${
+                tab === t.id ? 'text-white' : 'text-ink-400 hover:text-ink-200'
               }`}
             >
               {t.label}
@@ -273,261 +279,263 @@ export default function ProjectSettings({
           ))}
         </div>
 
-        <div className="flex-1 overflow-y-auto p-5">
-          {tab === 'general' && (
-            <div className="space-y-5">
-              <div className="rounded-[12px] border border-ink-700 bg-ink-850 p-4">
-                <label className="mb-1.5 block text-[12px] font-medium text-ink-300">
-                  Project name
-                </label>
-                <div className="flex gap-2">
-                  <input
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') void renameProject();
-                    }}
-                    className="h-9 flex-1 rounded-[9px] border border-ink-700 bg-ink-800 px-3 text-[13px] text-ink-100 focus:border-brand-400"
-                  />
-                  <button
-                    onClick={() => void renameProject()}
-                    disabled={saving || !name.trim() || name.trim() === project.name}
-                    className="btn-primary h-9 rounded-[9px] px-3.5 text-[12.5px] font-semibold text-ink-950 disabled:opacity-40"
-                  >
-                    {saving ? 'Saving…' : 'Save'}
-                  </button>
-                </div>
-              </div>
-
-              <div className="rounded-[12px] border border-err-400/25 bg-err-950/35 p-4">
-                <div className="text-[13px] font-semibold text-err-300">Danger zone</div>
-                <p className="mt-1 text-[12px] leading-relaxed text-ink-400">
-                  Deleting this project permanently removes all services, environments, deployments, variables, and attached Docker volumes.
-                </p>
-                <button
-                  onClick={() => setConfirmDeleteProj(true)}
-                  className="mt-3 inline-flex h-9 items-center gap-1.5 rounded-[9px] border border-err-400/35 bg-err-950 px-3.5 text-[12.5px] font-medium text-err-300 transition hover:bg-err-400/20"
-                >
-                  <Trash2 className="h-3.5 w-3.5" /> Delete project
-                </button>
-              </div>
-            </div>
-          )}
-
-          {tab === 'envs' && (
-            <div className="space-y-5">
-              <div className="rounded-[12px] border border-ink-700 bg-ink-850 p-4">
-                <div className="mb-3 text-[12.5px] font-semibold text-ink-100">Environments</div>
-                <div className="space-y-2">
-                  {environments.map((env) => {
-                    const active = env.id === currentEnvId;
-                    return (
-                      <div
-                        key={env.id}
-                        className={`flex items-center justify-between gap-2 rounded-[10px] border px-3 py-2.5 ${
-                          active
-                            ? 'border-brand-400/40 bg-brand-50/40'
-                            : 'border-ink-700 bg-ink-800/60'
-                        }`}
-                      >
-                        <button
-                          onClick={() => onSelectEnv(env.id)}
-                          className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                        >
-                          <span
-                            className={`h-2 w-2 rounded-full ${
-                              active ? 'bg-ok-400' : 'bg-ink-600'
-                            }`}
-                          />
-                          <span className="truncate text-[13px] font-medium text-ink-100">
-                            {env.name}
-                          </span>
-                          {env.is_default && (
-                            <span className="rounded bg-ink-750 px-1.5 py-0.5 text-[9.5px] uppercase text-ink-400">
-                              default
-                            </span>
-                          )}
-                        </button>
-                        <div className="flex items-center gap-1">
-                          <button
-                            onClick={() => setCloneSource(env)}
-                            title={`Clone ${env.name}`}
-                            aria-label={`Clone environment ${env.name}`}
-                            className="flex h-7 w-7 items-center justify-center rounded-[7px] border border-ink-700 bg-ink-850 text-ink-400 hover:text-ink-100"
-                          >
-                            <Copy className="h-3 w-3" />
-                          </button>
-                          {!env.is_default && (
-                            <button
-                              onClick={() => setConfirmDeleteEnv(env)}
-                              title={`Delete ${env.name}`}
-                              aria-label={`Delete environment ${env.name}`}
-                              className="flex h-7 w-7 items-center justify-center rounded-[7px] border border-ink-700 bg-ink-850 text-ink-400 hover:border-err-400/40 hover:text-err-300"
-                            >
-                              <Trash2 className="h-3 w-3" />
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void addEnv();
-                  }}
-                  className="mt-3 flex gap-2"
-                >
-                  <input
-                    value={newEnv}
-                    onChange={(e) => setNewEnv(e.target.value)}
-                    placeholder="New env name (e.g. staging)"
-                    className="h-9 flex-1 rounded-[9px] border border-ink-700 bg-ink-800 px-3 text-[12.5px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
-                  />
-                  <button
-                    type="submit"
-                    disabled={creatingEnv || !newEnv.trim()}
-                    className="inline-flex h-9 items-center gap-1 rounded-[9px] border border-ink-700 bg-ink-800 px-3 text-[12.5px] font-medium text-ink-100 hover:bg-ink-750 disabled:opacity-40"
-                  >
-                    <Plus className="h-3.5 w-3.5" /> Add
-                  </button>
-                </form>
-              </div>
-
-              {environments.length >= 2 && (
-                <div className="rounded-[12px] border border-ink-700 bg-ink-850 p-4">
-                  <div className="mb-2 flex items-center gap-2 text-[12.5px] font-semibold text-ink-100">
-                    <GitCompare className="h-3.5 w-3.5 text-brand-300" /> Compare variable keys
-                  </div>
-                  <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
-                    <select
-                      value={diffFrom}
-                      onChange={(e) => setDiffFrom(e.target.value)}
-                      className="h-9 rounded-[8px] border border-ink-700 bg-ink-800 px-2.5 text-[12px] text-ink-100"
-                    >
-                      {environments.map((e) => (
-                        <option key={e.id} value={e.id}>
-                          {e.name}
-                        </option>
-                      ))}
-                    </select>
-                    <span className="text-[11px] text-ink-500">vs</span>
-                    <select
-                      value={diffTo}
-                      onChange={(e) => setDiffTo(e.target.value)}
-                      className="h-9 rounded-[8px] border border-ink-700 bg-ink-800 px-2.5 text-[12px] text-ink-100"
-                    >
-                      {environments.map((e) => (
-                        <option key={e.id} value={e.id}>
-                          {e.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <button
-                    onClick={() => void runDiff()}
-                    disabled={diffBusy || diffFrom === diffTo}
-                    className="mt-2.5 h-8 w-full rounded-[8px] border border-ink-700 bg-ink-800 text-[12px] font-medium text-ink-100 hover:bg-ink-750 disabled:opacity-40"
-                  >
-                    {diffBusy ? 'Comparing…' : 'Run diff'}
-                  </button>
-                  {diffResult && (
-                    <div className="mt-3 space-y-2 border-t border-ink-700 pt-3 text-[11.5px]">
-                      <DiffBlock label="Shared variables" d={diffResult.shared} />
-                      {diffResult.services.map((s) => (
-                        <DiffBlock key={s.serviceId} label={s.serviceName} d={s} />
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-
-          {tab === 'shared' && (
-            <div className="space-y-4">
-              <div className="rounded-[12px] border border-ink-700 bg-ink-850 p-4">
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="flex items-center gap-1.5 text-[13px] font-semibold text-ink-100">
-                      <KeyRound className="h-3.5 w-3.5 text-brand-300" /> Shared variables ({currentEnvName})
-                    </div>
-                    <p className="mt-0.5 text-[11.5px] text-ink-500">
-                      Reference in any service using{' '}
-                      <code className="rounded bg-ink-750 px-1 py-0.5 font-mono text-[10.5px] text-brand-300">
-                        {'${{shared.KEY}}'}
-                      </code>
-                    </p>
-                  </div>
-                  <div className="flex gap-1">
-                    <label
-                      title="Import .env file"
-                      className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-[7px] border border-ink-700 bg-ink-800 text-ink-400 hover:text-ink-100"
-                    >
-                      <Upload className="h-3 w-3" />
-                      <input
-                        type="file"
-                        accept=".env,text/plain"
-                        className="hidden"
-                        onChange={(e) => {
-                          const f = e.target.files?.[0];
-                          if (!f) return;
-                          f.text().then((t) => setSharedRaw(t));
-                          e.target.value = '';
-                        }}
-                      />
-                    </label>
-                    <button
-                      type="button"
-                      title="Download .env"
-                      onClick={() => {
-                        const blob = new Blob([sharedRaw], { type: 'text/plain' });
-                        const a = document.createElement('a');
-                        a.href = URL.createObjectURL(blob);
-                        a.download = `${project.name}-${currentEnvName}-shared.env`;
-                        a.click();
+        <div className="ios-scroll flex-1 overflow-y-auto p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))]">
+          <div key={tab} className="animate-fade-in">
+            {tab === 'general' && (
+              <div className="space-y-5">
+                <div className="ios-panel rounded-[18px] p-4">
+                  <label className="mb-1.5 block text-[12px] font-medium text-ink-300">
+                    Project name
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') void renameProject();
                       }}
-                      className="flex h-7 w-7 items-center justify-center rounded-[7px] border border-ink-700 bg-ink-800 text-ink-400 hover:text-ink-100"
+                      className="ios-input h-10 flex-1 rounded-[11px] px-3 text-[13px] sm:h-9"
+                    />
+                    <button
+                      onClick={() => void renameProject()}
+                      disabled={saving || !name.trim() || name.trim() === project.name}
+                      className="btn-primary h-10 rounded-[11px] px-4 text-[12.5px] font-semibold text-ink-950 disabled:opacity-40 sm:h-9"
                     >
-                      <Download className="h-3 w-3" />
+                      {saving ? 'Saving…' : 'Save'}
                     </button>
                   </div>
                 </div>
 
-                {sharedLoading ? (
-                  <div className="skeleton mt-3 h-40 rounded-[10px]" />
-                ) : (
-                  <textarea
-                    value={sharedRaw}
-                    onChange={(e) => setSharedRaw(e.target.value)}
-                    rows={12}
-                    placeholder={'API_BASE_URL=https://api.example.com\nLOG_LEVEL=info'}
-                    className="mt-3 w-full rounded-[10px] border border-ink-700 bg-ink-950 p-3 font-mono text-[12px] leading-relaxed text-ink-100 placeholder-ink-500 focus:border-brand-400"
-                  />
-                )}
-
-                <div className="mt-3 flex items-center justify-between">
-                  <span className="text-[11px] text-ink-500">
-                    {sharedRaw !== sharedBaseline ? 'Unsaved changes' : 'All changes saved'}
-                  </span>
+                <div className="rounded-[18px] border border-err-400/25 bg-err-950/35 p-4 backdrop-blur-xl">
+                  <div className="font-display text-[14px] font-semibold text-err-300">Danger zone</div>
+                  <p className="mt-1 text-[12px] leading-relaxed text-ink-400">
+                    Deleting this project permanently removes all services, environments, deployments, variables, and attached Docker volumes.
+                  </p>
                   <button
-                    onClick={() => void saveShared()}
-                    disabled={sharedSaving || sharedRaw === sharedBaseline}
-                    className="btn-primary inline-flex h-8 items-center gap-1.5 rounded-[9px] px-3.5 text-[12px] font-semibold text-ink-950 disabled:opacity-40"
+                    onClick={() => setConfirmDeleteProj(true)}
+                    className="ios-control-danger mt-3.5 inline-flex h-9 items-center gap-1.5 rounded-[10px] px-3.5 text-[12.5px] font-medium"
                   >
-                    {sharedRaw === sharedBaseline ? (
-                      <Check className="h-3.5 w-3.5" />
-                    ) : (
-                      <Save className="h-3.5 w-3.5" />
-                    )}
-                    {sharedSaving ? 'Saving…' : 'Save shared'}
+                    <Trash2 className="h-3.5 w-3.5" /> Delete project
                   </button>
                 </div>
               </div>
-            </div>
-          )}
+            )}
+
+            {tab === 'envs' && (
+              <div className="space-y-5">
+                <div className="ios-panel rounded-[18px] p-4">
+                  <div className="mb-3 font-display text-[13.5px] font-semibold text-white">Environments</div>
+                  <div className="space-y-2">
+                    {environments.map((env) => {
+                      const active = env.id === currentEnvId;
+                      return (
+                        <div
+                          key={env.id}
+                          className={`flex items-center justify-between gap-2 rounded-[12px] border px-3 py-2.5 transition ${
+                            active
+                              ? 'border-white/28 bg-white/[0.08] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)]'
+                              : 'border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.05]'
+                          }`}
+                        >
+                          <button
+                            onClick={() => onSelectEnv(env.id)}
+                            className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                          >
+                            <span
+                              className={`h-2 w-2 rounded-full ${
+                                active ? 'bg-ok-400 text-ok-400 status-beacon' : 'bg-ink-600'
+                              }`}
+                            />
+                            <span className="truncate text-[13px] font-medium text-white">
+                              {env.name}
+                            </span>
+                            {env.is_default && (
+                              <span className="rounded-md border border-white/[0.09] bg-white/[0.06] px-1.5 py-0.5 font-mono text-[9.5px] uppercase text-ink-300">
+                                default
+                              </span>
+                            )}
+                          </button>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              onClick={() => setCloneSource(env)}
+                              title={`Clone ${env.name}`}
+                              aria-label={`Clone environment ${env.name}`}
+                              className="ios-control flex h-7 w-7 items-center justify-center rounded-[8px] text-ink-300"
+                            >
+                              <Copy className="h-3 w-3" />
+                            </button>
+                            {!env.is_default && (
+                              <button
+                                onClick={() => setConfirmDeleteEnv(env)}
+                                title={`Delete ${env.name}`}
+                                aria-label={`Delete environment ${env.name}`}
+                                className="ios-control flex h-7 w-7 items-center justify-center rounded-[8px] text-ink-300 hover:!border-err-400/40 hover:!text-err-300"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void addEnv();
+                    }}
+                    className="mt-3.5 flex gap-2"
+                  >
+                    <input
+                      value={newEnv}
+                      onChange={(e) => setNewEnv(e.target.value)}
+                      placeholder="New env name (e.g. staging)"
+                      className="ios-input h-10 flex-1 rounded-[11px] px-3 text-[12.5px] sm:h-9"
+                    />
+                    <button
+                      type="submit"
+                      disabled={creatingEnv || !newEnv.trim()}
+                      className="ios-control inline-flex h-10 items-center gap-1 rounded-[11px] px-3.5 text-[12.5px] font-medium text-white disabled:opacity-40 sm:h-9"
+                    >
+                      <Plus className="h-3.5 w-3.5" /> Add
+                    </button>
+                  </form>
+                </div>
+
+                {environments.length >= 2 && (
+                  <div className="ios-panel rounded-[18px] p-4">
+                    <div className="mb-2.5 flex items-center gap-2 font-display text-[13.5px] font-semibold text-white">
+                      <GitCompare className="h-3.5 w-3.5 text-ink-300" /> Compare variable keys
+                    </div>
+                    <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
+                      <select
+                        value={diffFrom}
+                        onChange={(e) => setDiffFrom(e.target.value)}
+                        className="ios-input h-9 rounded-[10px] px-2.5 text-[12px]"
+                      >
+                        {environments.map((e) => (
+                          <option key={e.id} value={e.id}>
+                            {e.name}
+                          </option>
+                        ))}
+                      </select>
+                      <span className="font-mono text-[11px] text-ink-500">vs</span>
+                      <select
+                        value={diffTo}
+                        onChange={(e) => setDiffTo(e.target.value)}
+                        className="ios-input h-9 rounded-[10px] px-2.5 text-[12px]"
+                      >
+                        {environments.map((e) => (
+                          <option key={e.id} value={e.id}>
+                            {e.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <button
+                      onClick={() => void runDiff()}
+                      disabled={diffBusy || diffFrom === diffTo}
+                      className="ios-control mt-2.5 h-9 w-full rounded-[10px] text-[12px] font-medium text-white disabled:opacity-40"
+                    >
+                      {diffBusy ? 'Comparing…' : 'Run diff'}
+                    </button>
+                    {diffResult && (
+                      <div className="mt-3 space-y-2 border-t border-white/[0.08] pt-3 text-[11.5px]">
+                        <DiffBlock label="Shared variables" d={diffResult.shared} />
+                        {diffResult.services.map((s) => (
+                          <DiffBlock key={s.serviceId} label={s.serviceName} d={s} />
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {tab === 'shared' && (
+              <div className="space-y-4">
+                <div className="ios-panel rounded-[18px] p-4">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="flex items-center gap-1.5 font-display text-[13.5px] font-semibold text-white">
+                        <KeyRound className="h-3.5 w-3.5 text-ink-300" /> Shared variables ({currentEnvName})
+                      </div>
+                      <p className="mt-0.5 text-[11.5px] text-ink-400">
+                        Reference in any service using{' '}
+                        <code className="rounded bg-white/[0.07] px-1.5 py-0.5 font-mono text-[10.5px] text-ink-100">
+                          {'${{shared.KEY}}'}
+                        </code>
+                      </p>
+                    </div>
+                    <div className="flex gap-1.5">
+                      <label
+                        title="Import .env file"
+                        className="ios-control flex h-8 w-8 cursor-pointer items-center justify-center rounded-[9px] text-ink-300"
+                      >
+                        <Upload className="h-3.5 w-3.5" />
+                        <input
+                          type="file"
+                          accept=".env,text/plain"
+                          className="hidden"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            if (!f) return;
+                            f.text().then((t) => setSharedRaw(t));
+                            e.target.value = '';
+                          }}
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        title="Download .env"
+                        onClick={() => {
+                          const blob = new Blob([sharedRaw], { type: 'text/plain' });
+                          const a = document.createElement('a');
+                          a.href = URL.createObjectURL(blob);
+                          a.download = `${project.name}-${currentEnvName}-shared.env`;
+                          a.click();
+                        }}
+                        className="ios-control flex h-8 w-8 items-center justify-center rounded-[9px] text-ink-300"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {sharedLoading ? (
+                    <div className="skeleton mt-3 h-40 rounded-[12px]" />
+                  ) : (
+                    <textarea
+                      value={sharedRaw}
+                      onChange={(e) => setSharedRaw(e.target.value)}
+                      rows={12}
+                      placeholder={'API_BASE_URL=https://api.example.com\nLOG_LEVEL=info'}
+                      className="ios-input mt-3 w-full rounded-[12px] p-3 font-mono text-[12px] leading-relaxed"
+                    />
+                  )}
+
+                  <div className="mt-3 flex items-center justify-between">
+                    <span className="text-[11px] text-ink-500">
+                      {sharedRaw !== sharedBaseline ? 'Unsaved changes' : 'All changes saved'}
+                    </span>
+                    <button
+                      onClick={() => void saveShared()}
+                      disabled={sharedSaving || sharedRaw === sharedBaseline}
+                      className="btn-primary inline-flex h-9 items-center gap-1.5 rounded-[10px] px-4 text-[12px] font-semibold text-ink-950 disabled:opacity-40"
+                    >
+                      {sharedRaw === sharedBaseline ? (
+                        <Check className="h-3.5 w-3.5" />
+                      ) : (
+                        <Save className="h-3.5 w-3.5" />
+                      )}
+                      {sharedSaving ? 'Saving…' : 'Save shared'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       </aside>
 
@@ -577,10 +585,10 @@ function DiffBlock({
 }) {
   const hasDiff = d.added.length > 0 || d.removed.length > 0 || d.changed.length > 0;
   return (
-    <div className="rounded-[8px] border border-ink-700 bg-ink-900/70 p-2.5">
+    <div className="ios-tile rounded-[11px] p-3">
       <div className="flex items-center justify-between">
-        <span className="font-medium text-ink-200">{label}</span>
-        {!hasDiff && <span className="text-[10.5px] text-ok-400">identical ({d.unchangedCount})</span>}
+        <span className="font-medium text-white">{label}</span>
+        {!hasDiff && <span className="font-mono text-[10.5px] text-ok-300">identical ({d.unchangedCount})</span>}
       </div>
       {hasDiff && (
         <div className="mt-1.5 space-y-0.5 font-mono text-[10.5px]">

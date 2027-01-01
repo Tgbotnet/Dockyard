@@ -125,14 +125,19 @@ function ScoreRing({ score, grade }: { score: number; grade: 'healthy' | 'warnin
     grade === 'healthy' ? '#34d399' : grade === 'warning' ? '#fbbf24' : '#f87171';
 
   return (
-    <div className="relative flex h-[96px] w-[96px] shrink-0 items-center justify-center">
-      <svg viewBox="0 0 96 96" className="h-full w-full -rotate-90">
+    <div className="relative flex h-[100px] w-[100px] shrink-0 items-center justify-center">
+      <span
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-2 rounded-full opacity-25 blur-lg transition-colors duration-500"
+        style={{ backgroundColor: stroke }}
+      />
+      <svg viewBox="0 0 96 96" className="relative h-full w-full -rotate-90">
         <circle
           cx="48"
           cy="48"
           r={radius}
           fill="none"
-          stroke="rgba(255,255,255,0.08)"
+          stroke="rgba(255,255,255,0.085)"
           strokeWidth="7"
         />
         <circle
@@ -145,14 +150,17 @@ function ScoreRing({ score, grade }: { score: number; grade: 'healthy' | 'warnin
           strokeLinecap="round"
           strokeDasharray={circumference}
           strokeDashoffset={offset}
-          style={{ transition: 'stroke-dashoffset 700ms cubic-bezier(0.16, 1, 0.3, 1), stroke 300ms ease' }}
+          style={{
+            filter: `drop-shadow(0 0 6px ${stroke}80)`,
+            transition: 'stroke-dashoffset 780ms cubic-bezier(0.16, 1, 0.3, 1), stroke 300ms ease',
+          }}
         />
       </svg>
       <div className="absolute inset-0 flex flex-col items-center justify-center">
-        <span className="font-display text-[26px] font-semibold leading-none tracking-[-0.04em] text-white tabular-nums">
+        <span className="font-display text-[27px] font-semibold leading-none tracking-[-0.04em] text-white tabular-nums">
           {clamped}
         </span>
-        <span className="mt-0.5 font-mono text-[9.5px] uppercase tracking-[0.1em] text-ink-500">
+        <span className="mt-1 font-mono text-[9.5px] uppercase tracking-[0.12em] text-ink-400">
           score
         </span>
       </div>

@@ -15,6 +15,8 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import { Service, TemplateInfo } from '../types';
+import { useSheetDrag } from '../hooks/useSheetDrag';
+import IosSegmented from './IosSegmented';
 
 interface DetectResult {
   kind: 'repo' | 'image';
@@ -128,6 +130,7 @@ export default function NewServiceModal({
   const [err, setErr] = useState('');
   // Remember a created service ID if env save or deploy fails so retry won't duplicate it.
   const [createdService, setCreatedService] = useState<Service | null>(null);
+  const { grabberProps, sheetStyle } = useSheetDrag(onClose);
 
   useEffect(() => {
     if (!open) return;
@@ -351,19 +354,27 @@ export default function NewServiceModal({
 
   return (
     <div
-      className="animate-fade-in fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-2 backdrop-blur-sm sm:p-4"
+      className="animate-backdrop-in fixed inset-0 z-[60] flex items-end justify-center bg-black/68 p-0 backdrop-blur-md sm:items-center sm:p-4"
       onClick={onClose}
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-label="New service"
+        style={sheetStyle}
         onClick={(e) => e.stopPropagation()}
-        className="animate-pop-in glass flex max-h-[92dvh] w-full max-w-[620px] flex-col overflow-hidden rounded-[20px]"
+        className="animate-sheet-up sm:animate-pop-in ios-sheet flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-[28px] border-b-0 sm:max-w-[630px] sm:rounded-[24px] sm:border-b"
       >
-        <div className="flex items-center justify-between border-b border-white/[0.08] px-5 py-4">
+        <div
+          {...grabberProps}
+          className="flex shrink-0 cursor-grab justify-center pt-2.5 pb-1 active:cursor-grabbing sm:hidden"
+        >
+          <span className="ios-grabber" />
+        </div>
+
+        <div className="flex items-center justify-between border-b border-white/[0.08] px-5 py-3.5 sm:py-4">
           <div>
-            <h2 className="font-display text-[18px] font-semibold tracking-[-0.025em] text-white">
+            <h2 className="font-display text-[19px] font-semibold tracking-[-0.025em] text-white">
               Add a service
             </h2>
             <p className="mt-0.5 text-[12px] text-ink-400">
@@ -373,49 +384,39 @@ export default function NewServiceModal({
           <button
             onClick={onClose}
             aria-label="Close"
-            className="flex h-8 w-8 items-center justify-center rounded-[9px] text-ink-400 transition hover:bg-white/[0.08] hover:text-white"
+            className="flex h-8 w-8 items-center justify-center rounded-full text-ink-400 transition hover:bg-white/[0.08] hover:text-white"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        {/* Source tabs */}
-        <div className="border-b border-white/[0.08] bg-ink-950/45 px-5 py-2.5">
-          <div className="grid grid-cols-3 gap-1.5 rounded-[12px] border border-white/[0.08] bg-ink-950/90 p-1 text-[12px]">
-            {[
-              { id: 'repo' as const, label: 'Git Repo', icon: GitBranch },
-              { id: 'image' as const, label: 'Docker Image', icon: Box },
-              { id: 'template' as const, label: 'Templates', icon: Sparkles },
-            ].map((tab) => {
-              const Icon = tab.icon;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => {
-                    detectReqIdRef.current++;
-                    setDetecting(false);
-                    setSourceType(tab.id);
-                    setDetected(null);
-                    setDetectErr('');
-                    setSuggestedImage(null);
-                    setSwitchedNotice('');
-                    setErr('');
-                  }}
-                  className={`flex h-8 items-center justify-center gap-1.5 rounded-[8px] font-medium transition-all duration-200 ${
-                    sourceType === tab.id
-                      ? 'bg-white text-ink-950 font-semibold shadow-[0_2px_10px_rgba(255,255,255,0.2)]'
-                      : 'text-ink-400 hover:bg-white/[0.04] hover:text-white'
-                  }`}
-                >
-                  <Icon className="h-3.5 w-3.5" /> {tab.label}
-                </button>
-              );
-            })}
-          </div>
+        {/* Source tabs (sliding iOS segmented control) */}
+        <div className="border-b border-white/[0.08] bg-black/25 px-5 py-2.5">
+          <IosSegmented<'repo' | 'image' | 'template'>
+            ariaLabel="Service source"
+            variant="solid"
+            size="sm"
+            fullWidth
+            value={sourceType}
+            onChange={(next) => {
+              detectReqIdRef.current++;
+              setDetecting(false);
+              setSourceType(next);
+              setDetected(null);
+              setDetectErr('');
+              setSuggestedImage(null);
+              setSwitchedNotice('');
+              setErr('');
+            }}
+            options={[
+              { value: 'repo', label: 'Git Repo', icon: GitBranch },
+              { value: 'image', label: 'Docker Image', icon: Box },
+              { value: 'template', label: 'Templates', icon: Sparkles },
+            ]}
+          />
         </div>
 
-        <div className="flex-1 overflow-y-auto p-5">
+        <div className="ios-scroll flex-1 overflow-y-auto p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))]">
           {sourceType === 'template' ? (
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               {templates.map((t) => (
@@ -423,7 +424,7 @@ export default function NewServiceModal({
                   key={t.id}
                   disabled={tplBusy !== null}
                   onClick={() => void deployTemplate(t)}
-                  className="group flex flex-col rounded-[14px] border border-white/[0.09] bg-ink-900/70 p-3.5 text-left transition hover:border-white/25 hover:bg-ink-800/80 disabled:opacity-50"
+                  className="group flex flex-col rounded-[14px] border border-white/[0.09] bg-ink-900/70 p-3.5 text-left transition hover:border-white/25 hover:bg-white/[0.07]/80 disabled:opacity-50"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
@@ -501,7 +502,7 @@ export default function NewServiceModal({
                         value={branch}
                         onChange={(e) => setBranch(e.target.value)}
                         placeholder="main"
-                        className="h-10 w-full rounded-[10px] border border-ink-700 bg-ink-900 px-3 text-[13px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+                        className="h-10 w-full rounded-[10px] border border-white/[0.1] bg-black/40 px-3 text-[13px] text-ink-100 placeholder-ink-500 focus:border-white/50"
                       />
                     </div>
                     <div>
@@ -512,7 +513,7 @@ export default function NewServiceModal({
                         value={dockerfilePath}
                         onChange={(e) => setDockerfilePath(e.target.value)}
                         placeholder="Dockerfile"
-                        className="h-10 w-full rounded-[10px] border border-ink-700 bg-ink-900 px-3 text-[13px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+                        className="h-10 w-full rounded-[10px] border border-white/[0.1] bg-black/40 px-3 text-[13px] text-ink-100 placeholder-ink-500 focus:border-white/50"
                       />
                     </div>
                   </div>
@@ -527,13 +528,13 @@ export default function NewServiceModal({
                     value={image}
                     onChange={(e) => setImage(e.target.value)}
                     placeholder="ghcr.io/org/app:latest or traefik/whoami"
-                    className="h-10 w-full rounded-[10px] border border-ink-700 bg-ink-900 px-3 font-mono text-[12.5px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+                    className="h-10 w-full rounded-[10px] border border-white/[0.1] bg-black/40 px-3 font-mono text-[12.5px] text-ink-100 placeholder-ink-500 focus:border-white/50"
                   />
                 </div>
               )}
 
               {/* Credentials (optional, encrypted at rest) */}
-              <div className="rounded-[12px] border border-ink-700 bg-ink-900/60">
+              <div className="rounded-[12px] border border-white/[0.09] bg-black/28">
                 <button
                   type="button"
                   onClick={() => setCredsOpen((v) => !v)}
@@ -566,7 +567,7 @@ export default function NewServiceModal({
                   </div>
                 </button>
                 {credsOpen && (
-                  <div className="space-y-3 border-t border-ink-700/70 p-3.5">
+                  <div className="space-y-3 border-t border-white/[0.075] p-3.5">
                     {sourceType === 'repo' ? (
                       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                         <div>
@@ -578,7 +579,7 @@ export default function NewServiceModal({
                             onChange={(e) => setGitUsername(e.target.value)}
                             placeholder="x-access-token / oauth2"
                             autoComplete="off"
-                            className="h-9 w-full rounded-[9px] border border-ink-700 bg-ink-950 px-2.5 text-[12px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+                            className="h-9 w-full rounded-[9px] border border-white/[0.1] bg-black/50 px-2.5 text-[12px] text-ink-100 placeholder-ink-500 focus:border-white/50"
                           />
                         </div>
                         <div>
@@ -592,7 +593,7 @@ export default function NewServiceModal({
                               onChange={(e) => setGitToken(e.target.value)}
                               placeholder="ghp_... / glpat-..."
                               autoComplete="new-password"
-                              className="h-9 w-full rounded-[9px] border border-ink-700 bg-ink-950 pl-2.5 pr-9 font-mono text-[12px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+                              className="h-9 w-full rounded-[9px] border border-white/[0.1] bg-black/50 pl-2.5 pr-9 font-mono text-[12px] text-ink-100 placeholder-ink-500 focus:border-white/50"
                             />
                             <button
                               type="button"
@@ -616,7 +617,7 @@ export default function NewServiceModal({
                             onChange={(e) => setRegistryServer(e.target.value)}
                             placeholder="Auto from image (e.g. ghcr.io)"
                             autoComplete="off"
-                            className="h-9 w-full rounded-[9px] border border-ink-700 bg-ink-950 px-2.5 font-mono text-[12px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+                            className="h-9 w-full rounded-[9px] border border-white/[0.1] bg-black/50 px-2.5 font-mono text-[12px] text-ink-100 placeholder-ink-500 focus:border-white/50"
                           />
                         </div>
                         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -627,7 +628,7 @@ export default function NewServiceModal({
                               onChange={(e) => setRegistryUsername(e.target.value)}
                               placeholder="docker / github username"
                               autoComplete="off"
-                              className="h-9 w-full rounded-[9px] border border-ink-700 bg-ink-950 px-2.5 text-[12px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+                              className="h-9 w-full rounded-[9px] border border-white/[0.1] bg-black/50 px-2.5 text-[12px] text-ink-100 placeholder-ink-500 focus:border-white/50"
                             />
                           </div>
                           <div>
@@ -641,7 +642,7 @@ export default function NewServiceModal({
                                 onChange={(e) => setRegistryPassword(e.target.value)}
                                 placeholder="ghp_... / dckr_pat_..."
                                 autoComplete="new-password"
-                                className="h-9 w-full rounded-[9px] border border-ink-700 bg-ink-950 pl-2.5 pr-9 font-mono text-[12px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+                                className="h-9 w-full rounded-[9px] border border-white/[0.1] bg-black/50 pl-2.5 pr-9 font-mono text-[12px] text-ink-100 placeholder-ink-500 focus:border-white/50"
                               />
                               <button
                                 type="button"
@@ -664,7 +665,7 @@ export default function NewServiceModal({
               </div>
 
               {/* Auto-detect panel */}
-              <div className="rounded-[12px] border border-ink-700 bg-ink-900/60 p-3.5">
+              <div className="rounded-[12px] border border-white/[0.09] bg-black/28 p-3.5">
                 <div className="flex items-center justify-between gap-2">
                   <div>
                     <div className="text-[12px] font-medium text-ink-200">
@@ -680,12 +681,12 @@ export default function NewServiceModal({
                       detecting || (sourceType === 'repo' ? !repoUrl.trim() : !image.trim())
                     }
                     onClick={() => void detect()}
-                    className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[8px] border border-ink-700 bg-ink-800 px-3 text-[12px] font-medium text-ink-100 transition hover:bg-ink-750 disabled:opacity-40"
+                    className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[8px] border border-white/[0.11] bg-white/[0.06] px-3 text-[12px] font-medium text-ink-100 transition hover:bg-white/[0.1] disabled:opacity-40"
                   >
                     {detecting ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
                     ) : (
-                      <Sparkles className="h-3.5 w-3.5 text-brand-300" />
+                      <Sparkles className="h-3.5 w-3.5 text-white" />
                     )}
                     {detected ? 'Re-detect' : 'Detect'}
                   </button>
@@ -697,7 +698,7 @@ export default function NewServiceModal({
                   </p>
                 )}
                 {detected && (
-                  <div className="mt-2.5 space-y-1 border-t border-ink-700/70 pt-2.5 text-[11.5px]">
+                  <div className="mt-2.5 space-y-1 border-t border-white/[0.075] pt-2.5 text-[11.5px]">
                     <div className="flex items-center gap-2 text-ok-300">
                       <span className="font-semibold">{detected.label}</span>
                       {detected.port && (
@@ -738,7 +739,7 @@ export default function NewServiceModal({
                       setName(e.target.value);
                     }}
                     placeholder="my-service"
-                    className="h-10 w-full rounded-[10px] border border-ink-700 bg-ink-900 px-3 text-[13px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+                    className="h-10 w-full rounded-[10px] border border-white/[0.1] bg-black/40 px-3 text-[13px] text-ink-100 placeholder-ink-500 focus:border-white/50"
                   />
                 </div>
                 <div>
@@ -775,7 +776,7 @@ export default function NewServiceModal({
                         }
                       }}
                       placeholder="None"
-                      className="h-10 min-w-0 flex-1 rounded-[10px] border border-ink-700 bg-ink-900 px-3 font-mono text-[13px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+                      className="h-10 min-w-0 flex-1 rounded-[10px] border border-white/[0.1] bg-black/40 px-3 font-mono text-[13px] text-ink-100 placeholder-ink-500 focus:border-white/50"
                     />
                     <button
                       type="button"
@@ -797,7 +798,7 @@ export default function NewServiceModal({
                       className={`h-10 shrink-0 rounded-[10px] border px-2.5 text-[11.5px] font-semibold transition ${
                         port && port === portDraft.trim()
                           ? 'border-ok-400/50 bg-ok-950/70 text-ok-300'
-                          : 'border-ink-700 bg-ink-800 text-ink-200 hover:bg-ink-750 hover:text-ink-100'
+                          : 'border-white/[0.11] bg-white/[0.06] text-ink-200 hover:bg-white/[0.1] hover:text-ink-100'
                       }`}
                     >
                       {port && port === portDraft.trim() ? 'OK ✓' : 'OK'}
@@ -811,7 +812,7 @@ export default function NewServiceModal({
                           setPortDraft('');
                           setPort('');
                         }}
-                        className="flex h-10 w-8 shrink-0 items-center justify-center rounded-[10px] border border-ink-700 bg-ink-900 text-ink-500 hover:border-err-400/40 hover:text-err-300"
+                        className="flex h-10 w-8 shrink-0 items-center justify-center rounded-[10px] border border-white/[0.1] bg-black/40 text-ink-500 hover:border-err-400/40 hover:text-err-300"
                       >
                         <X className="h-3.5 w-3.5" />
                       </button>
@@ -830,7 +831,7 @@ export default function NewServiceModal({
                     value={buildCommand}
                     onChange={(e) => setBuildCommand(e.target.value)}
                     placeholder="npm run build"
-                    className="h-9 w-full rounded-[10px] border border-ink-700 bg-ink-900 px-3 font-mono text-[12px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+                    className="h-9 w-full rounded-[10px] border border-white/[0.1] bg-black/40 px-3 font-mono text-[12px] text-ink-100 placeholder-ink-500 focus:border-white/50"
                   />
                 </div>
                 <div>
@@ -841,7 +842,7 @@ export default function NewServiceModal({
                     value={startCommand}
                     onChange={(e) => setStartCommand(e.target.value)}
                     placeholder="npm start"
-                    className="h-9 w-full rounded-[10px] border border-ink-700 bg-ink-900 px-3 font-mono text-[12px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+                    className="h-9 w-full rounded-[10px] border border-white/[0.1] bg-black/40 px-3 font-mono text-[12px] text-ink-100 placeholder-ink-500 focus:border-white/50"
                   />
                 </div>
               </div>
@@ -855,7 +856,7 @@ export default function NewServiceModal({
                     value={healthcheckPath}
                     onChange={(e) => setHealthcheckPath(e.target.value)}
                     placeholder="/"
-                    className="h-9 w-full rounded-[10px] border border-ink-700 bg-ink-900 px-3 font-mono text-[12px] text-ink-100 placeholder-ink-500 focus:border-brand-400"
+                    className="h-9 w-full rounded-[10px] border border-white/[0.1] bg-black/40 px-3 font-mono text-[12px] text-ink-100 placeholder-ink-500 focus:border-white/50"
                   />
                 </div>
                 <div className="flex flex-col justify-end gap-2 pb-1">
@@ -864,7 +865,7 @@ export default function NewServiceModal({
                       type="checkbox"
                       checked={publicNetworking}
                       onChange={(e) => setPublicNetworking(e.target.checked)}
-                      className="h-3.5 w-3.5 accent-brand-500"
+                      className="h-3.5 w-3.5 accent-white"
                     />
                     Public HTTP domain (Traefik)
                   </label>
@@ -874,7 +875,7 @@ export default function NewServiceModal({
                         type="checkbox"
                         checked={autoDeploy}
                         onChange={(e) => setAutoDeploy(e.target.checked)}
-                        className="h-3.5 w-3.5 accent-brand-500"
+                        className="h-3.5 w-3.5 accent-white"
                       />
                       Auto-deploy on Git push (webhook)
                     </label>
@@ -891,7 +892,7 @@ export default function NewServiceModal({
                   onChange={(e) => setEnvRaw(e.target.value)}
                   rows={3}
                   placeholder={'NODE_ENV=production\nDATABASE_URL=${{postgres.DATABASE_URL}}'}
-                  className="w-full rounded-[11px] border border-white/12 bg-ink-950/70 p-3 font-mono text-[12px] text-ink-100 placeholder-ink-500 transition focus:border-white/50"
+                  className="ios-input w-full rounded-[12px] p-3 font-mono text-[12px]"
                 />
               </div>
             </form>
@@ -900,7 +901,7 @@ export default function NewServiceModal({
           {err && (
             <p
               role="alert"
-              className="mt-3 rounded-[10px] border border-err-400/30 bg-err-950 px-3 py-2 text-[12px] text-err-300"
+              className="animate-pop-in mt-3 rounded-[12px] border border-err-400/30 bg-err-950/80 px-3.5 py-2.5 text-[12px] text-err-300"
             >
               {err}
               {createdService && (
@@ -913,11 +914,11 @@ export default function NewServiceModal({
         </div>
 
         {sourceType !== 'template' && (
-          <div className="flex flex-wrap items-center justify-end gap-2 border-t border-white/[0.08] bg-ink-950/55 px-5 py-3.5">
+          <div className="flex flex-wrap items-center justify-end gap-2 border-t border-white/[0.08] bg-black/35 px-5 pt-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] sm:py-3.5">
             <button
               type="button"
               onClick={onClose}
-              className="h-9 rounded-[10px] border border-white/12 bg-ink-800/80 px-3.5 text-[12.5px] font-medium text-ink-200 transition hover:bg-ink-750"
+              className="ios-control h-10 rounded-[11px] px-3.5 text-[12.5px] font-medium text-ink-200 sm:h-9 sm:rounded-[10px]"
             >
               Cancel
             </button>
@@ -925,7 +926,7 @@ export default function NewServiceModal({
               type="button"
               disabled={busy}
               onClick={() => void submitService(false)}
-              className="inline-flex h-9 items-center gap-1.5 rounded-[10px] border border-white/18 bg-white/[0.06] px-3.5 text-[12.5px] font-medium text-white transition hover:bg-white/[0.12] disabled:opacity-45"
+              className="ios-control inline-flex h-10 items-center gap-1.5 rounded-[11px] px-3.5 text-[12.5px] font-medium text-white disabled:opacity-45 sm:h-9 sm:rounded-[10px]"
             >
               {busyMode === 'create' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
               {createdService ? 'Save only' : 'Create only'}
@@ -934,7 +935,7 @@ export default function NewServiceModal({
               type="submit"
               form="new-svc-form"
               disabled={busy}
-              className="btn-primary btn-sheen inline-flex h-9 items-center gap-2 rounded-[10px] px-4 text-[12.5px] font-semibold text-ink-950 disabled:opacity-45"
+              className="btn-primary btn-sheen inline-flex h-10 items-center gap-2 rounded-[11px] px-4 text-[12.5px] font-semibold text-ink-950 disabled:opacity-45 sm:h-9 sm:rounded-[10px]"
             >
               {busyMode === 'deploy' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
               {createdService ? 'Retry deploy' : 'Create & deploy'}

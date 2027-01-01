@@ -16,6 +16,7 @@ import {
 import { api, formatBytes, timeAgo } from '../api';
 import { useVisibilityPolling } from '../hooks/useVisibilityPolling';
 import Sidebar, { MobileTopBar } from '../components/Sidebar';
+import IosSwitch from '../components/IosSwitch';
 import { useToast } from '../components/Toast';
 
 interface ProxyStats {
@@ -62,41 +63,17 @@ const REASON_LABELS: Record<string, string> = {
   'default-direct': 'Not in blocked list (uses normal network)',
 };
 
-function Toggle({
-  checked,
-  onChange,
-  label,
-}: {
-  checked: boolean;
-  onChange: (next: boolean) => void;
-  label: string;
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      onClick={() => onChange(!checked)}
-      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition ${
-        checked
-          ? 'border-white/80 bg-white'
-          : 'border-white/15 bg-ink-800 hover:border-white/30'
-      }`}
-    >
-      <span
-        className={`inline-block h-4 w-4 rounded-full transition-transform ${
-          checked ? 'translate-x-6 bg-ink-950' : 'translate-x-1 bg-ink-400'
-        }`}
-      />
-    </button>
-  );
+function trackSpotlight(e: React.PointerEvent<HTMLElement>) {
+  const rect = e.currentTarget.getBoundingClientRect();
+  e.currentTarget.style.setProperty('--sx', `${e.clientX - rect.left}px`);
+  e.currentTarget.style.setProperty('--sy', `${e.clientY - rect.top}px`);
 }
 
 export default function ProxyPage() {
   const toast = useToast();
   const [data, setData] = useState<ProxyConfig | null>(null);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [saving, setSaving] = useState(false);
 
   // Editable form state
@@ -127,7 +104,8 @@ export default function ProxyPage() {
   };
 
   const load = useCallback(
-    async (syncForm = false) => {
+    async (syncForm = false, manual = false) => {
+      if (manual) setRefreshing(true);
       try {
         const res = await api<ProxyConfig>('/proxy/status');
         setData(res);
@@ -136,6 +114,7 @@ export default function ProxyPage() {
         if (syncForm) toast.err(e?.message || 'Failed to load proxy settings');
       } finally {
         setLoading(false);
+        if (manual) window.setTimeout(() => setRefreshing(false), 320);
       }
     },
     [toast]
@@ -272,6 +251,7 @@ export default function ProxyPage() {
   };
   const totalBytes = stats.proxiedBytes + stats.directBytes;
   const savedPct = totalBytes > 0 ? Math.round((stats.directBytes / totalBytes) * 100) : null;
+  const proxiedPct = totalBytes > 0 ? Math.round((stats.proxiedBytes / totalBytes) * 100) : 0;
 
   return (
     <div className="flex h-full text-ink-100">
@@ -280,24 +260,27 @@ export default function ProxyPage() {
       <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
         <MobileTopBar title="Network Proxy" />
 
-        <div className="page-enter relative flex-1 overflow-y-auto px-4 pb-28 pt-5 sm:px-8 sm:py-8 md:pb-8">
+        <div className="page-enter ios-scroll pb-safe-dock relative flex-1 overflow-y-auto px-4 pt-5 sm:px-8 sm:py-8 md:pb-12">
           <div className="mx-auto max-w-[1040px]">
             {/* Header */}
             <div className="flex flex-wrap items-end justify-between gap-4">
               <div>
-                <h1 className="font-display text-[28px] font-semibold tracking-[-0.025em] text-ink-100 sm:text-[32px]">
-                  Network Proxy
-                </h1>
-                <p className="mt-1 flex flex-wrap items-center gap-2 text-[13px] text-ink-400">
+                <div className="mb-1 flex items-center gap-2 font-mono text-[10px] uppercase tracking-[0.14em] text-ink-500">
                   <span
-                    className={`h-2 w-2 rounded-full ${
+                    className={`h-1.5 w-1.5 rounded-full ${
                       data?.enabled && data?.running
-                        ? 'bg-ok-400'
+                        ? 'bg-ok-400 text-ok-400 status-beacon'
                         : data?.configured
                           ? 'bg-warn-400'
                           : 'bg-ink-500'
                     }`}
                   />
+                  Routing
+                </div>
+                <h1 className="font-display text-[32px] font-semibold leading-[1.05] tracking-[-0.035em] text-white sm:text-[36px]">
+                  Network Proxy
+                </h1>
+                <p className="mt-1.5 flex flex-wrap items-center gap-2 text-[13.5px] text-ink-400">
                   <span>
                     {data?.enabled && data?.running
                       ? `Active on dockyard-proxy:${data.listenPort}`
@@ -311,16 +294,16 @@ export default function ProxyPage() {
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => void load(true)}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-[9px] border border-ink-700 bg-ink-850 px-3 text-[12px] text-ink-200 hover:bg-ink-800"
+                  onClick={() => void load(true, true)}
+                  className="ios-control inline-flex h-9 items-center gap-1.5 rounded-[11px] px-3.5 text-[12px] font-medium text-ink-100"
                 >
-                  <RefreshCw className="h-3.5 w-3.5" /> Refresh
+                  <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin-once' : ''}`} /> Refresh
                 </button>
                 <button
                   type="button"
                   disabled={saving}
                   onClick={() => void save()}
-                  className="btn-primary btn-sheen inline-flex h-9 items-center gap-1.5 rounded-[10px] px-4 text-[12.5px] font-semibold text-ink-950 disabled:opacity-45"
+                  className="btn-primary btn-sheen inline-flex h-9 items-center gap-1.5 rounded-[11px] px-4 text-[12.5px] font-semibold text-ink-950 disabled:opacity-45"
                 >
                   <Save className="h-3.5 w-3.5" />
                   {saving ? 'Saving…' : dirty ? 'Save & apply' : 'Save'}
@@ -329,50 +312,62 @@ export default function ProxyPage() {
             </div>
 
             {/* Traffic KPIs */}
-            <div className="mt-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
-              <div className="stat-card rounded-[13px] border border-ink-700 bg-ink-850/90 px-4 py-3.5">
-                <div className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.08em] text-ink-500">
+            <div className="stagger mt-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
+              <div
+                onPointerMove={trackSpotlight}
+                className="spotlight-card rounded-[18px] border border-white/[0.095] bg-ink-850/82 px-4 py-4 backdrop-blur-xl"
+              >
+                <div className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.1em] text-ink-500">
                   <span className="h-1.5 w-1.5 rounded-full bg-warn-400" />
                   Proxied traffic
                 </div>
-                <div className="mt-1.5 font-display text-[24px] font-semibold leading-none tracking-[-0.025em] text-ink-100 tabular-nums">
+                <div className="mt-2 font-display text-[26px] font-semibold leading-none tracking-[-0.03em] text-white tabular-nums">
                   {formatBytes(stats.proxiedBytes)}
                 </div>
-                <div className="mt-1 text-[11px] text-ink-500 tabular-nums">
+                <div className="mt-1.5 text-[11px] text-ink-500 tabular-nums">
                   {stats.proxiedRequests} request{stats.proxiedRequests === 1 ? '' : 's'}
                 </div>
               </div>
 
-              <div className="stat-card rounded-[13px] border border-ink-700 bg-ink-850/90 px-4 py-3.5">
-                <div className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.08em] text-ink-500">
+              <div
+                onPointerMove={trackSpotlight}
+                className="spotlight-card rounded-[18px] border border-white/[0.095] bg-ink-850/82 px-4 py-4 backdrop-blur-xl"
+              >
+                <div className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.1em] text-ink-500">
                   <span className="h-1.5 w-1.5 rounded-full bg-ok-400" />
                   Direct traffic
                 </div>
-                <div className="mt-1.5 font-display text-[24px] font-semibold leading-none tracking-[-0.025em] text-ink-100 tabular-nums">
+                <div className="mt-2 font-display text-[26px] font-semibold leading-none tracking-[-0.03em] text-white tabular-nums">
                   {formatBytes(stats.directBytes)}
                 </div>
-                <div className="mt-1 text-[11px] text-ink-500 tabular-nums">
+                <div className="mt-1.5 text-[11px] text-ink-500 tabular-nums">
                   {stats.directRequests} request{stats.directRequests === 1 ? '' : 's'}
                 </div>
               </div>
 
-              <div className="stat-card rounded-[13px] border border-ink-700 bg-ink-850/90 px-4 py-3.5">
-                <div className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.08em] text-ink-500">
+              <div
+                onPointerMove={trackSpotlight}
+                className="spotlight-card rounded-[18px] border border-white/[0.095] bg-ink-850/82 px-4 py-4 backdrop-blur-xl"
+              >
+                <div className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.1em] text-ink-500">
                   <span className="h-1.5 w-1.5 rounded-full bg-info-400" />
                   Bandwidth saved
                 </div>
-                <div className="mt-1.5 font-display text-[24px] font-semibold leading-none tracking-[-0.025em] text-ink-100 tabular-nums">
+                <div className="mt-2 font-display text-[26px] font-semibold leading-none tracking-[-0.03em] text-white tabular-nums">
                   {savedPct === null ? '—' : `${savedPct}%`}
                 </div>
-                <div className="mt-1 text-[11px] text-ink-500">Bypassed paid proxy</div>
+                <div className="mt-1.5 text-[11px] text-ink-500">Bypassed paid proxy</div>
               </div>
 
-              <div className="stat-card flex flex-col justify-between rounded-[13px] border border-ink-700 bg-ink-850/90 px-4 py-3.5">
+              <div
+                onPointerMove={trackSpotlight}
+                className="spotlight-card flex flex-col justify-between rounded-[18px] border border-white/[0.095] bg-ink-850/82 px-4 py-4 backdrop-blur-xl"
+              >
                 <div className="flex items-center justify-between">
-                  <span className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.08em] text-ink-500">
+                  <span className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.1em] text-ink-500">
                     <span
                       className={`h-1.5 w-1.5 rounded-full ${
-                        stats.errors > 0 ? 'bg-err-400' : 'bg-ink-600'
+                        stats.errors > 0 ? 'bg-err-400 text-err-400 status-beacon' : 'bg-ink-600'
                       }`}
                     />
                     Errors
@@ -381,44 +376,68 @@ export default function ProxyPage() {
                     type="button"
                     onClick={() => void resetCounters()}
                     title="Reset counters"
-                    className="rounded-[6px] p-1 text-ink-500 hover:bg-ink-800 hover:text-ink-200"
+                    className="rounded-full p-1 text-ink-500 transition hover:bg-white/[0.08] hover:text-white"
                   >
-                    <RotateCcw className="h-3 w-3" />
+                    <RotateCcw className="h-3.5 w-3.5" />
                   </button>
                 </div>
-                <div className="mt-1.5 font-display text-[24px] font-semibold leading-none tracking-[-0.025em] text-ink-100 tabular-nums">
+                <div className="mt-2 font-display text-[26px] font-semibold leading-none tracking-[-0.03em] text-white tabular-nums">
                   {stats.errors}
                 </div>
-                <div className="mt-1 text-[11px] text-ink-500 tabular-nums">
+                <div className="mt-1.5 text-[11px] text-ink-500 tabular-nums">
                   {stats.blockedClients} blocked external client{stats.blockedClients === 1 ? '' : 's'}
                 </div>
               </div>
             </div>
 
+            {/* Live Direct vs Proxied Traffic Split Bar */}
+            {totalBytes > 0 && (
+              <div className="ios-panel mt-3 rounded-[16px] px-4 py-3">
+                <div className="mb-1.5 flex items-center justify-between font-mono text-[10.5px] text-ink-400 tabular-nums">
+                  <span className="text-ok-300">Direct {savedPct ?? 0}%</span>
+                  <span className="text-warn-300">Proxied {proxiedPct}%</span>
+                </div>
+                <div className="flex h-2 overflow-hidden rounded-full bg-white/[0.06]">
+                  <div
+                    className="h-full bg-gradient-to-r from-ok-400 to-ok-300 transition-all duration-700"
+                    style={{ width: `${savedPct ?? 0}%` }}
+                  />
+                  <div
+                    className="h-full bg-gradient-to-r from-warn-400 to-warn-300 transition-all duration-700"
+                    style={{ width: `${proxiedPct}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
             {loading ? (
               <div className="mt-6 space-y-4">
-                <div className="skeleton h-[180px] rounded-[14px] border border-ink-700" />
-                <div className="skeleton h-[220px] rounded-[14px] border border-ink-700" />
+                <div className="skeleton h-[180px] rounded-[20px] border border-white/[0.08]" />
+                <div className="skeleton h-[220px] rounded-[20px] border border-white/[0.08]" />
               </div>
             ) : (
               <form onSubmit={save} className="mt-6 space-y-5">
                 {/* Upstream HTTP Proxy */}
-                <section className="rounded-[14px] border border-ink-700 bg-ink-850/90 p-5 backdrop-blur-xl">
+                <section className="ios-panel rounded-[20px] p-5">
                   <div className="flex items-start justify-between gap-4">
                     <div className="flex items-start gap-3">
-                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border border-white/10 bg-white/[0.06] text-ink-100">
-                        <Shield className="h-4.5 w-4.5" />
+                      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px] border border-white/[0.12] bg-white/[0.06] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]">
+                        <Shield className="h-[18px] w-[18px]" />
                       </span>
                       <div>
-                        <h2 className="text-[15px] font-semibold text-ink-100">
+                        <h2 className="font-display text-[16px] font-semibold text-white">
                           Upstream HTTP proxy
                         </h2>
                         <p className="mt-0.5 text-[12px] text-ink-400">
-                          Encrypted in PostgreSQL and applied live. No <code className="font-mono text-ink-300">.env</code> edits or container restarts required.
+                          Encrypted in PostgreSQL and applied live. No{' '}
+                          <code className="rounded bg-white/[0.06] px-1 py-0.5 font-mono text-[11px] text-ink-200">
+                            .env
+                          </code>{' '}
+                          edits or container restarts required.
                         </p>
                       </div>
                     </div>
-                    <Toggle
+                    <IosSwitch
                       checked={enabled}
                       onChange={(next) => {
                         setEnabled(next);
@@ -429,7 +448,7 @@ export default function ProxyPage() {
                   </div>
 
                   <div className="mt-4">
-                    <label className="mb-1.5 block text-[11.5px] font-medium text-ink-300">
+                    <label className="mb-1.5 block text-[12px] font-medium text-ink-300">
                       Proxy URL <span className="text-ink-500">(http:// or https://, optional user:pass)</span>
                     </label>
                     <div className="flex flex-col gap-2 sm:flex-row">
@@ -449,13 +468,13 @@ export default function ProxyPage() {
                                 ? `Saved: ${data.upstream} (leave blank to keep)`
                                 : 'http://user:pass@proxy-host:8080'
                           }
-                          className="h-10 w-full rounded-[10px] border border-ink-700 bg-ink-900 pl-3 pr-10 font-mono text-[12.5px] text-ink-100 placeholder-ink-500 focus:border-white/45 disabled:opacity-50"
+                          className="ios-input h-11 w-full rounded-[12px] pl-3.5 pr-11 font-mono text-[12.5px] disabled:opacity-50 sm:h-10 sm:rounded-[11px]"
                         />
                         <button
                           type="button"
                           onClick={() => setShowUpstream((v) => !v)}
                           aria-label={showUpstream ? 'Hide proxy URL' : 'Show proxy URL'}
-                          className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-ink-500 hover:text-ink-200"
+                          className="absolute right-1.5 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full text-ink-400 transition hover:bg-white/[0.08] hover:text-white"
                         >
                           {showUpstream ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                         </button>
@@ -473,7 +492,7 @@ export default function ProxyPage() {
                               setDirty(true);
                             }
                           }}
-                          className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-[10px] border border-ink-700 bg-ink-800 px-3 text-[12px] text-ink-300 hover:border-err-400/40 hover:text-err-300"
+                          className="ios-control inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-[12px] px-3.5 text-[12px] font-medium text-ink-200 hover:!border-err-400/40 hover:!text-err-300 sm:h-10 sm:rounded-[11px]"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                           {clearUpstream ? 'Undo clear' : 'Clear'}
@@ -482,16 +501,19 @@ export default function ProxyPage() {
                     </div>
                   </div>
 
-                  <div className="mt-4 flex items-center justify-between gap-3 rounded-[10px] border border-ink-700/70 bg-ink-900/60 px-3.5 py-2.5">
+                  <div className="ios-tile mt-4 flex items-center justify-between gap-4 rounded-[14px] px-4 py-3">
                     <div className="min-w-0">
-                      <div className="text-[12.5px] font-medium text-ink-200">
+                      <div className="text-[12.5px] font-medium text-white">
                         Auto-inject into deployed containers
                       </div>
-                      <div className="text-[11px] text-ink-500">
-                        Sets <code className="font-mono text-ink-400">HTTP_PROXY</code>, <code className="font-mono text-ink-400">HTTPS_PROXY</code>, <code className="font-mono text-ink-400">NO_PROXY</code>, and <code className="font-mono text-ink-400">SELECTIVE_PROXY_URL</code> on new deploys. Never overrides variables you set on a service.
+                      <div className="mt-0.5 text-[11px] leading-relaxed text-ink-400">
+                        Sets <code className="font-mono text-ink-200">HTTP_PROXY</code>,{' '}
+                        <code className="font-mono text-ink-200">HTTPS_PROXY</code>,{' '}
+                        <code className="font-mono text-ink-200">NO_PROXY</code>, and{' '}
+                        <code className="font-mono text-ink-200">SELECTIVE_PROXY_URL</code> on new deploys. Never overrides variables you set on a service.
                       </div>
                     </div>
-                    <Toggle
+                    <IosSwitch
                       checked={injectContainers}
                       onChange={(next) => {
                         setInjectContainers(next);
@@ -503,16 +525,16 @@ export default function ProxyPage() {
                 </section>
 
                 {/* Blocked websites / CIDRs (USE PROXY) */}
-                <section className="rounded-[14px] border border-ink-700 bg-ink-850/90 p-5 backdrop-blur-xl">
+                <section className="ios-panel rounded-[20px] p-5">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div className="flex items-start gap-3">
-                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border border-warn-400/20 bg-warn-950/60 text-warn-300">
-                        <Globe className="h-4.5 w-4.5" />
+                      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px] border border-warn-400/22 bg-warn-950/65 text-warn-300 shadow-[inset_0_1px_0_rgba(255,255,255,0.1)]">
+                        <Globe className="h-[18px] w-[18px]" />
                       </span>
                       <div>
-                        <h2 className="text-[15px] font-semibold text-ink-100">
-                          Blocked websites &amp; IPs{' '}
-                          <span className="ml-1 rounded-full border border-ink-700 bg-ink-800 px-2 py-0.5 font-mono text-[10px] text-ink-400">
+                        <h2 className="flex items-center gap-2 font-display text-[16px] font-semibold text-white">
+                          Blocked websites &amp; IPs
+                          <span className="rounded-full border border-white/[0.1] bg-white/[0.06] px-2 py-0.5 font-mono text-[10px] text-ink-300 tabular-nums">
                             {proxyHosts.length}
                           </span>
                         </h2>
@@ -534,22 +556,22 @@ export default function ProxyPage() {
                         }
                       }}
                       placeholder="Add website or CIDR (e.g. example.com, .telegram.org, 149.154.160.0/20)"
-                      className="h-10 flex-1 rounded-[10px] border border-ink-700 bg-ink-900 px-3 font-mono text-[12.5px] text-ink-100 placeholder-ink-500 focus:border-white/45"
+                      className="ios-input h-11 flex-1 rounded-[12px] px-3.5 font-mono text-[12.5px] sm:h-10 sm:rounded-[11px]"
                     />
                     <button
                       type="button"
                       onClick={() => addHost('proxy')}
-                      className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-[10px] border border-white/15 bg-white/[0.08] px-4 text-[12.5px] font-medium text-ink-100 hover:bg-white/[0.14]"
+                      className="ios-control inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-[12px] px-4 text-[12.5px] font-medium text-white sm:h-10 sm:rounded-[11px]"
                     >
                       <Plus className="h-3.5 w-3.5" /> Add
                     </button>
                   </div>
 
-                  <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                  <div className="mt-3 flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
                       onClick={addTelegramDefaults}
-                      className="rounded-full border border-ink-700 bg-ink-900 px-2.5 py-1 text-[11px] text-ink-300 hover:border-white/30 hover:text-white"
+                      className="ios-control rounded-full px-3 py-1 text-[11px] font-medium text-ink-200"
                     >
                       + Telegram DC MTProto CIDRs
                     </button>
@@ -558,7 +580,7 @@ export default function ProxyPage() {
                         key={preset}
                         type="button"
                         onClick={() => addHost('proxy', preset)}
-                        className="rounded-full border border-ink-700 bg-ink-900 px-2.5 py-1 font-mono text-[10.5px] text-ink-300 hover:border-white/30 hover:text-white"
+                        className="ios-control rounded-full px-3 py-1 font-mono text-[10.5px] text-ink-200"
                       >
                         + {preset}
                       </button>
@@ -570,7 +592,7 @@ export default function ProxyPage() {
                           setProxyHosts([]);
                           setDirty(true);
                         }}
-                        className="rounded-full px-2.5 py-1 text-[11px] text-ink-500 hover:text-err-300"
+                        className="rounded-full px-2.5 py-1 text-[11px] text-ink-500 transition hover:text-err-300"
                       >
                         Clear all
                       </button>
@@ -579,21 +601,21 @@ export default function ProxyPage() {
 
                   <div className="mt-4 flex flex-wrap gap-2">
                     {proxyHosts.length === 0 ? (
-                      <p className="w-full rounded-[10px] border border-dashed border-ink-700 bg-ink-900/40 px-4 py-5 text-center text-[12px] text-ink-500">
+                      <p className="w-full rounded-[14px] border border-dashed border-white/[0.12] bg-black/25 px-4 py-6 text-center text-[12px] text-ink-500">
                         No blocked websites or IPs added — all traffic currently uses your normal direct network.
                       </p>
                     ) : (
                       proxyHosts.map((host) => (
                         <span
                           key={host}
-                          className="inline-flex items-center gap-1.5 rounded-full border border-warn-400/25 bg-warn-950/40 px-3 py-1 font-mono text-[11.5px] text-warn-200"
+                          className="animate-badge-pop inline-flex items-center gap-1.5 rounded-full border border-warn-400/28 bg-warn-950/55 px-3 py-1 font-mono text-[11.5px] text-warn-200"
                         >
                           {host}
                           <button
                             type="button"
                             aria-label={`Remove ${host}`}
                             onClick={() => removeHost('proxy', host)}
-                            className="rounded-full p-0.5 text-warn-300/70 hover:bg-white/10 hover:text-white"
+                            className="rounded-full p-0.5 text-warn-300/75 transition hover:bg-white/10 hover:text-white"
                           >
                             <X className="h-3 w-3" />
                           </button>
@@ -604,20 +626,24 @@ export default function ProxyPage() {
                 </section>
 
                 {/* Always Direct Overrides */}
-                <section className="rounded-[14px] border border-ink-700 bg-ink-850/90 p-5 backdrop-blur-xl">
+                <section className="ios-panel rounded-[20px] p-5">
                   <div className="flex items-start gap-3">
-                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border border-ok-400/20 bg-ok-950/60 text-ok-300">
-                      <Zap className="h-4.5 w-4.5" />
+                    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px] border border-ok-400/22 bg-ok-950/65 text-ok-300 shadow-[inset_0_1px_0_rgba(255,255,255,0.1)]">
+                      <Zap className="h-[18px] w-[18px]" />
                     </span>
                     <div>
-                      <h2 className="text-[15px] font-semibold text-ink-100">
-                        Always direct overrides{' '}
-                        <span className="ml-1 rounded-full border border-ink-700 bg-ink-800 px-2 py-0.5 font-mono text-[10px] text-ink-400">
+                      <h2 className="flex items-center gap-2 font-display text-[16px] font-semibold text-white">
+                        Always direct overrides
+                        <span className="rounded-full border border-white/[0.1] bg-white/[0.06] px-2 py-0.5 font-mono text-[10px] text-ink-300 tabular-nums">
                           {directHosts.length}
                         </span>
                       </h2>
                       <p className="mt-0.5 text-[12px] text-ink-400">
-                        Optional bypass list that overrides IP/CIDR matches. Useful for keeping <code className="font-mono text-ink-300">api.telegram.org</code> (BotFather HTTP API) direct while Telegram DC MTProto IPs use your proxy.
+                        Optional bypass list that overrides IP/CIDR matches. Useful for keeping{' '}
+                        <code className="rounded bg-white/[0.06] px-1 py-0.5 font-mono text-[11px] text-ink-200">
+                          api.telegram.org
+                        </code>{' '}
+                        (BotFather HTTP API) direct while Telegram DC MTProto IPs use your proxy.
                       </p>
                     </div>
                   </div>
@@ -633,22 +659,22 @@ export default function ProxyPage() {
                         }
                       }}
                       placeholder="Add always-direct website (e.g. api.telegram.org)"
-                      className="h-10 flex-1 rounded-[10px] border border-ink-700 bg-ink-900 px-3 font-mono text-[12.5px] text-ink-100 placeholder-ink-500 focus:border-white/45"
+                      className="ios-input h-11 flex-1 rounded-[12px] px-3.5 font-mono text-[12.5px] sm:h-10 sm:rounded-[11px]"
                     />
                     <button
                       type="button"
                       onClick={() => addHost('direct')}
-                      className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-[10px] border border-white/15 bg-white/[0.08] px-4 text-[12.5px] font-medium text-ink-100 hover:bg-white/[0.14]"
+                      className="ios-control inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-[12px] px-4 text-[12.5px] font-medium text-white sm:h-10 sm:rounded-[11px]"
                     >
                       <Plus className="h-3.5 w-3.5" /> Add
                     </button>
                   </div>
 
-                  <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                  <div className="mt-3 flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
                       onClick={() => addHost('direct', 'api.telegram.org')}
-                      className="rounded-full border border-ink-700 bg-ink-900 px-2.5 py-1 font-mono text-[10.5px] text-ink-300 hover:border-white/30 hover:text-white"
+                      className="ios-control rounded-full px-3 py-1 font-mono text-[10.5px] text-ink-200"
                     >
                       + api.telegram.org
                     </button>
@@ -659,14 +685,14 @@ export default function ProxyPage() {
                       {directHosts.map((host) => (
                         <span
                           key={host}
-                          className="inline-flex items-center gap-1.5 rounded-full border border-ok-400/25 bg-ok-950/40 px-3 py-1 font-mono text-[11.5px] text-ok-200"
+                          className="animate-badge-pop inline-flex items-center gap-1.5 rounded-full border border-ok-400/28 bg-ok-950/55 px-3 py-1 font-mono text-[11.5px] text-ok-200"
                         >
                           {host}
                           <button
                             type="button"
                             aria-label={`Remove ${host}`}
                             onClick={() => removeHost('direct', host)}
-                            className="rounded-full p-0.5 text-ok-300/70 hover:bg-white/10 hover:text-white"
+                            className="rounded-full p-0.5 text-ok-300/75 transition hover:bg-white/10 hover:text-white"
                           >
                             <X className="h-3 w-3" />
                           </button>
@@ -676,9 +702,13 @@ export default function ProxyPage() {
                   )}
                 </section>
 
-                {/* Save footer bar */}
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-[13px] border border-ink-700 bg-ink-900/70 px-4 py-3">
-                  <span className="text-[12px] text-ink-400">
+                {/* Sticky-style Save Footer Bar */}
+                <div
+                  className={`ios-panel flex flex-wrap items-center justify-between gap-3 rounded-[18px] px-4 py-3.5 transition ${
+                    dirty ? '!border-white/30 shadow-[0_16px_44px_rgba(0,0,0,0.6),inset_0_1px_0_rgba(255,255,255,0.2)]' : ''
+                  }`}
+                >
+                  <span className={`text-[12.5px] ${dirty ? 'font-medium text-white' : 'text-ink-400'}`}>
                     {dirty
                       ? 'You have unsaved changes. Click Save & apply to update live routing.'
                       : 'Changes apply immediately to live traffic through the selective proxy.'}
@@ -686,7 +716,7 @@ export default function ProxyPage() {
                   <button
                     type="submit"
                     disabled={saving}
-                    className="btn-primary btn-sheen inline-flex h-9 items-center gap-1.5 rounded-[10px] px-4 text-[12.5px] font-semibold text-ink-950 disabled:opacity-45"
+                    className="btn-primary btn-sheen inline-flex h-10 items-center gap-1.5 rounded-[11px] px-4 text-[12.5px] font-semibold text-ink-950 disabled:opacity-45 sm:h-9"
                   >
                     <Save className="h-3.5 w-3.5" />
                     {saving ? 'Saving…' : 'Save & apply'}
@@ -696,8 +726,8 @@ export default function ProxyPage() {
             )}
 
             {/* Route Tester */}
-            <section className="mt-5 rounded-[14px] border border-ink-700 bg-ink-850/90 p-5 backdrop-blur-xl">
-              <h2 className="text-[15px] font-semibold text-ink-100">Test route</h2>
+            <section className="ios-panel mt-5 rounded-[20px] p-5">
+              <h2 className="font-display text-[16px] font-semibold text-white">Test route</h2>
               <p className="mt-0.5 text-[12px] text-ink-400">
                 Check whether a domain, URL, or IP will use your HTTP proxy or normal direct connection based on the currently saved rules.
               </p>
@@ -706,12 +736,12 @@ export default function ProxyPage() {
                   value={testInput}
                   onChange={(e) => setTestInput(e.target.value)}
                   placeholder="e.g. 149.154.167.50, api.telegram.org, github.com"
-                  className="h-10 flex-1 rounded-[10px] border border-ink-700 bg-ink-900 px-3 font-mono text-[12.5px] text-ink-100 placeholder-ink-500 focus:border-white/45"
+                  className="ios-input h-11 flex-1 rounded-[12px] px-3.5 font-mono text-[12.5px] sm:h-10 sm:rounded-[11px]"
                 />
                 <button
                   type="submit"
                   disabled={testing || !testInput.trim()}
-                  className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-[10px] border border-white/15 bg-white/[0.08] px-4 text-[12.5px] font-medium text-ink-100 hover:bg-white/[0.14] disabled:opacity-45"
+                  className="ios-control inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-[12px] px-5 text-[12.5px] font-medium text-white disabled:opacity-45 sm:h-10 sm:rounded-[11px]"
                 >
                   {testing ? 'Checking…' : 'Test'}
                 </button>
@@ -719,13 +749,13 @@ export default function ProxyPage() {
 
               {testResult && (
                 <div
-                  className={`mt-3 flex flex-wrap items-center justify-between gap-2 rounded-[10px] border px-3.5 py-2.5 text-[12.5px] ${
+                  className={`animate-pop-in mt-3.5 flex flex-wrap items-center justify-between gap-2 rounded-[14px] border px-4 py-3 text-[12.5px] ${
                     testResult.useProxy
-                      ? 'border-warn-400/30 bg-warn-950/35 text-warn-200'
-                      : 'border-ok-400/30 bg-ok-950/35 text-ok-200'
+                      ? 'border-warn-400/30 bg-warn-950/45 text-warn-200'
+                      : 'border-ok-400/30 bg-ok-950/45 text-ok-200'
                   }`}
                 >
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <CheckCircle2 className="h-4 w-4 shrink-0" />
                     <span className="font-mono font-medium">{testResult.host}</span>
                     <span className="text-ink-300">→</span>
