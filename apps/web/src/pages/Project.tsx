@@ -87,21 +87,21 @@ function ServiceNode({ data }: NodeProps<Node<ServiceNodeData>>) {
 
   return (
     <div
-      className={`group relative w-[286px] rounded-[20px] border bg-gradient-to-b from-[#0f1310]/96 to-[#000000]/96 px-4 py-3.5 text-left backdrop-blur-2xl transition-all duration-300 ${
+      className={`group relative w-[286px] rounded-[20px] border bg-gradient-to-b from-[#1b1e20]/96 to-[#111314]/96 px-4 py-3.5 text-left backdrop-blur-2xl transition-all duration-300 ${
         isBuilding ? 'node-building' : 'node-card'
       } ${
         selected
-          ? 'border-[#cad6cb]/85 shadow-[0_0_0_1px_rgba(156,178,158,0.45),0_28px_68px_rgba(156,178,158,0.14),inset_0_1px_0_rgba(202,214,203,0.3)]'
+          ? 'border-[#cdd0c8]/85 shadow-[0_0_0_1px_rgba(161,163,154,0.45),0_28px_68px_rgba(161,163,154,0.14),inset_0_1px_0_rgba(205,208,200,0.3)]'
           : isBuilding
             ? 'border-warn-400/40'
-            : 'border-white/[0.11] shadow-[0_18px_44px_rgba(0,0,0,0.74),inset_0_1px_0_rgba(255,255,255,0.12)] hover:-translate-y-[3px] hover:border-[#9cb29e]/32 hover:shadow-[0_26px_58px_rgba(0,0,0,0.84),inset_0_1px_0_rgba(202,214,203,0.2)]'
+            : 'border-white/[0.11] shadow-[0_18px_44px_rgba(0,0,0,0.68),inset_0_1px_0_rgba(255,255,255,0.12)] hover:-translate-y-[3px] hover:border-[#a1a39a]/35 hover:shadow-[0_26px_58px_rgba(0,0,0,0.78),inset_0_1px_0_rgba(205,208,200,0.2)]'
       }`}
     >
       <Handle type="target" position={Position.Left} className="!-left-[5px]" />
       <Handle type="target" position={Position.Top} className="!-top-[5px]" />
 
       {/* Hover quick actions (Liquid Glass capsule) */}
-      <div className="pointer-events-none absolute -top-11 right-1 flex translate-y-2 items-center gap-0.5 rounded-[12px] border border-[#9cb29e]/22 bg-[#0b0e0b]/94 p-1 opacity-0 shadow-[0_14px_34px_rgba(0,0,0,0.76),inset_0_1px_0_rgba(202,214,203,0.18)] backdrop-blur-2xl transition-all duration-200 group-hover:pointer-events-auto group-hover:translate-y-0 group-hover:opacity-100">
+      <div className="pointer-events-none absolute -top-11 right-1 flex translate-y-2 items-center gap-0.5 rounded-[12px] border border-[#a1a39a]/24 bg-[#181b1c]/94 p-1 opacity-0 shadow-[0_14px_34px_rgba(0,0,0,0.7),inset_0_1px_0_rgba(205,208,200,0.18)] backdrop-blur-2xl transition-all duration-200 group-hover:pointer-events-auto group-hover:translate-y-0 group-hover:opacity-100">
         {domain && (
           <a
             href={`https://${domain}`}
@@ -230,7 +230,7 @@ function FlowEdge({ id, sourceX, sourceY, targetX, targetY, sourcePosition, targ
       path={path}
       className={selected ? 'edge-flow' : 'edge-flow opacity-75'}
       style={{
-        stroke: selected ? '#9cb29e' : 'rgba(156, 178, 158, 0.56)',
+        stroke: selected ? '#a1a39a' : 'rgba(161, 163, 154, 0.56)',
         strokeWidth: selected ? 2 : 1.5,
         strokeDasharray: '6 5',
       }}
@@ -454,7 +454,7 @@ function ProjectCanvasInner() {
         selected: selectedIds.has(e.id),
         markerEnd: {
           type: MarkerType.ArrowClosed,
-          color: selectedIds.has(e.id) ? '#cad6cb' : '#9cb29e',
+          color: selectedIds.has(e.id) ? '#cdd0c8' : '#a1a39a',
           width: 14,
           height: 14,
         },
@@ -1015,9 +1015,9 @@ function ProjectCanvasInner() {
             {showMinimap && (
               <MiniMap
                 position="bottom-right"
-                nodeColor="#9cb29e"
-                maskColor="rgba(0, 0, 0, 0.78)"
-                className="!rounded-[14px] !border !border-[#9cb29e]/22 !bg-ink-950/88 !shadow-[0_14px_34px_rgba(0,0,0,0.76)] !backdrop-blur-xl"
+                nodeColor="#a1a39a"
+                maskColor="rgba(17, 19, 20, 0.78)"
+                className="!rounded-[14px] !border !border-[#a1a39a]/24 !bg-ink-950/88 !shadow-[0_14px_34px_rgba(0,0,0,0.68)] !backdrop-blur-xl"
               />
             )}
           </ReactFlow>
@@ -1244,7 +1244,7 @@ function ProjectCanvasInner() {
                 setNewOpen(true);
               }}
               aria-label="Add service"
-              className="btn-primary flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-ink-950 shadow-[0_4px_20px_rgba(156,178,158,0.36)]"
+              className="btn-primary flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-ink-950 shadow-[0_4px_20px_rgba(161,163,154,0.34)]"
             >
               <Plus className="h-5 w-5 stroke-[2.3]" />
             </button>

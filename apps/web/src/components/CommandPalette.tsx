@@ -537,7 +537,7 @@ export default function CommandPalette({
                       }`}
                     >
                       {isActive && (
-                        <span className="absolute left-0 top-1/2 h-4 w-[3px] -translate-y-1/2 rounded-r-full bg-[#9cb29e] shadow-[0_0_10px_rgba(156,178,158,0.8)]" />
+                        <span className="absolute left-0 top-1/2 h-4 w-[3px] -translate-y-1/2 rounded-r-full bg-[#a1a39a] shadow-[0_0_10px_rgba(161,163,154,0.8)]" />
                       )}
                       <span
                         className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-[9px] border transition ${

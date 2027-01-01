@@ -1148,7 +1148,7 @@ function MetricsTab({
         <div className="grid grid-cols-1 gap-3">
           <Sparkline
             label="CPU Usage"
-            color="#eef2ee"
+            color="#f2f3ef"
             values={samples.map((s) => s.cpu)}
             valueText={`${(last?.cpu || 0).toFixed(2)}%`}
             subText={configuredCpu ? `limit ${configuredCpu} vCPU` : 'no limit'}
@@ -1157,7 +1157,7 @@ function MetricsTab({
           />
           <Sparkline
             label="Memory Working Set"
-            color="#cad6cb"
+            color="#cdd0c8"
             values={samples.map((s) => s.memUsed)}
             valueText={formatBytes(last?.memUsed)}
             subText={memCap > 0 ? `of ${formatBytes(memCap)}` : ''}
@@ -1167,7 +1167,7 @@ function MetricsTab({
           <div className="grid grid-cols-1 gap-3 min-[420px]:grid-cols-2">
             <Sparkline
               label="Network RX"
-              color="#9cb29e"
+              color="#a1a39a"
               height={68}
               values={samples.map((s) => s.netRx)}
               valueText={formatBytes(last?.netRx)}
@@ -1175,7 +1175,7 @@ function MetricsTab({
             />
             <Sparkline
               label="Network TX"
-              color="#7c8d7e"
+              color="#858780"
               height={68}
               values={samples.map((s) => s.netTx)}
               valueText={formatBytes(last?.netTx)}
@@ -2276,7 +2276,7 @@ function SettingsTab({
       </section>
 
       {/* Sticky save bar */}
-      <div className="sticky bottom-0 z-10 flex items-center justify-between rounded-[11px] border border-[#9cb29e]/18 bg-[#0b0e0b]/95 px-3.5 py-2.5 shadow-[0_-10px_28px_rgba(0,0,0,0.65)] backdrop-blur-xl">
+      <div className="sticky bottom-0 z-10 flex items-center justify-between rounded-[11px] border border-[#a1a39a]/20 bg-[#181b1c]/95 px-3.5 py-2.5 shadow-[0_-10px_28px_rgba(0,0,0,0.58)] backdrop-blur-xl">
         <span className={`text-[11.5px] ${dirty ? 'text-warn-300' : 'text-ink-500'}`}>
           {dirty ? 'Unsaved settings changes' : 'All changes saved'}
         </span>

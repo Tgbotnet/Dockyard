@@ -161,7 +161,7 @@ export default function TerminalTab({
         </div>
       )}
 
-      <div className="ios-panel overflow-hidden rounded-[16px] !bg-[#000000]/96">
+      <div className="ios-panel overflow-hidden rounded-[16px] !bg-[#0c0e0f]/96">
         <div className="flex items-center gap-1.5 border-b border-white/[0.07] bg-white/[0.02] px-3 py-2">
           <span className="h-2.5 w-2.5 rounded-full bg-white/15" />
           <span className="h-2.5 w-2.5 rounded-full bg-white/15" />

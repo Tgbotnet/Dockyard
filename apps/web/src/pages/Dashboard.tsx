@@ -568,7 +568,7 @@ export default function Dashboard() {
                         </div>
 
                         {/* Mini canvas preview */}
-                        <div className="relative mt-3.5 flex h-[92px] items-center justify-center overflow-hidden rounded-[14px] border border-white/[0.08] bg-[#050705]/94 shadow-[inset_0_2px_12px_rgba(0,0,0,0.6)]">
+                        <div className="relative mt-3.5 flex h-[92px] items-center justify-center overflow-hidden rounded-[14px] border border-white/[0.08] bg-[#0d1011]/94 shadow-[inset_0_2px_12px_rgba(0,0,0,0.56)]">
                           <div className="canvas-dots opacity-60" />
                           {svcs.length === 0 ? (
                             <span className="relative font-mono text-[10.5px] uppercase tracking-[0.08em] text-ink-500">
@@ -599,7 +599,7 @@ export default function Dashboard() {
                                         <Globe className="h-4 w-4 text-ok-300" />
                                       )}
                                       <span
-                                        className={`absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full ring-2 ring-[#050705] ${dotCls}`}
+                                        className={`absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full ring-2 ring-[#0d1011] ${dotCls}`}
                                       />
                                     </span>
                                   </div>

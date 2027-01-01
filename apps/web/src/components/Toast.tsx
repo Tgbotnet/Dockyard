@@ -99,20 +99,20 @@ function ToastCard({ item, onDismiss }: { item: ToastItem; onDismiss: () => void
   const styles =
     item.kind === 'ok'
       ? {
-          shell: 'border-ok-400/28 bg-[#081811]/94 text-ok-300',
+          shell: 'border-ok-400/28 bg-[#0e1b16]/94 text-ok-300',
           iconWrap: 'bg-ok-400/15 text-ok-300',
           bar: 'bg-ok-400/70',
         }
       : item.kind === 'err'
         ? {
-            shell: 'border-err-400/35 bg-[#1f0d0f]/94 text-err-300',
+            shell: 'border-err-400/35 bg-[#211315]/94 text-err-300',
             iconWrap: 'bg-err-400/15 text-err-300',
             bar: 'bg-err-400/75',
           }
         : {
-            shell: 'border-[#9cb29e]/22 bg-[#101411]/94 text-ink-100',
-            iconWrap: 'bg-[#9cb29e]/14 text-ink-200',
-            bar: 'bg-[#9cb29e]/65',
+            shell: 'border-[#a1a39a]/24 bg-[#181b1c]/94 text-ink-100',
+            iconWrap: 'bg-[#a1a39a]/15 text-ink-200',
+            bar: 'bg-[#a1a39a]/65',
           };
   const Icon = item.kind === 'ok' ? CheckCircle2 : item.kind === 'err' ? AlertCircle : Info;
   return (

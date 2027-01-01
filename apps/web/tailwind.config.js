@@ -5,55 +5,55 @@ export default {
     extend: {
       colors: {
         // Sanzo Wada — A Dictionary of Color Combinations, Combination #69:
-        // Black (#000000) · Warm Gray (#9cb29e)
+        // Warm Gray (#a1a39a) · Black (#111314)
         wada: {
-          black: '#000000',
-          warmGray: '#9cb29e',
+          black: '#111314',
+          warmGray: '#a1a39a',
         },
         ink: {
-          950: '#000000', // Black (Wada #69): sidebar, terminals, logs, deepest void
-          900: '#000000', // Black (Wada #69): primary app & canvas background
-          850: '#0b0e0b', // elevated matte-black glass card tinted subtly toward Warm Gray
-          800: '#121613', // soft popover, hover well, sheet
-          750: '#1a201b', // recessed well: segmented tracks & controls
-          700: '#272f28', // hairline border
-          600: '#39453b', // strong border / canvas structure
-          500: '#7c8d7e', // muted Warm Gray shadow (5.52:1 AA on #0b0e0b)
-          400: '#93a695', // secondary copy bridged toward Warm Gray (7.51:1 AAA)
-          300: '#9cb29e', // Warm Gray (Wada #69)
-          200: '#cad6cb', // luminous Warm Gray tint
-          100: '#eef2ee', // crisp paper-white primary text harmonized to Warm Gray
+          950: '#0c0e0f', // deeper sibling of #111314: sidebar, terminals, logs
+          900: '#111314', // Black (Wada #69): primary app & canvas background
+          850: '#181b1c', // elevated matte-graphite glass card
+          800: '#202425', // soft popover, hover well, sheet
+          750: '#292d2e', // recessed well: segmented tracks & controls
+          700: '#353a3b', // hairline border
+          600: '#474c4c', // strong border / canvas structure
+          500: '#858780', // muted Warm Gray stone ash (AA on #181b1c)
+          400: '#989b92', // secondary copy bridged toward Warm Gray (6.14:1)
+          300: '#a1a39a', // Warm Gray (Wada #69)
+          200: '#cdd0c8', // luminous Warm Gray tint
+          100: '#f2f3ef', // crisp warm paper-white primary text
         },
-        // Warm Gray (#9cb29e) primary accent scale
+        // Warm Gray (#a1a39a) primary accent scale
         brand: {
-          50: '#0e130f',
-          100: '#1b241d',
-          200: '#303f32',
-          300: '#b8cbb9',
-          400: '#9cb29e', // Warm Gray (Wada #69)
-          500: '#869d88',
-          600: '#6a826c',
-          700: '#4e6350',
+          50: '#191b1a',
+          100: '#262927',
+          200: '#3e413e',
+          300: '#bcbfb6',
+          400: '#a1a39a', // Warm Gray (Wada #69)
+          500: '#8d8f86',
+          600: '#72746c',
+          700: '#565851',
         },
-        // Harmonized functional status indicators against pure Black & Warm Gray.
+        // Harmonized functional status indicators against #111314 & Warm Gray.
         ok: {
-          950: '#081811',
-          900: '#102d20',
+          950: '#0e1b16',
+          900: '#133024',
           400: '#5fd4a0',
           300: '#99e6c1',
         },
         warn: {
-          950: '#19140b',
+          950: '#1d1810',
           400: '#e8bd6a',
           300: '#f5d698',
         },
         info: {
-          950: '#101511',
-          400: '#9cb29e', // Warm Gray
-          300: '#cad6cb',
+          950: '#181a1a',
+          400: '#a1a39a', // Warm Gray
+          300: '#cdd0c8',
         },
         err: {
-          950: '#1f0d0f',
+          950: '#211315',
           400: '#ec7c84',
           300: '#f5a9af',
         },
@@ -87,9 +87,9 @@ export default {
         ],
       },
       boxShadow: {
-        elevated: '0 22px 54px rgba(0, 0, 0, 0.8), inset 0 1px 0 rgba(156, 178, 158, 0.16)',
-        'elevated-hover': '0 28px 64px rgba(0, 0, 0, 0.88), inset 0 1px 0 rgba(156, 178, 158, 0.24)',
-        'specular-sm': 'inset 0 1px 0 rgba(202, 214, 203, 0.18), 0 6px 20px rgba(0, 0, 0, 0.6)',
+        elevated: '0 22px 54px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(161, 163, 154, 0.16)',
+        'elevated-hover': '0 28px 64px rgba(0, 0, 0, 0.8), inset 0 1px 0 rgba(161, 163, 154, 0.24)',
+        'specular-sm': 'inset 0 1px 0 rgba(205, 208, 200, 0.18), 0 6px 20px rgba(0, 0, 0, 0.54)',
       },
     },
   },

@@ -438,7 +438,7 @@ export default function LogsModal({
         <div
           ref={scrollRef}
           onScroll={handleScroll}
-          className="ios-scroll relative flex-1 overflow-auto bg-[#000000] p-3.5 font-mono text-[11.5px] leading-[1.62] sm:p-4"
+          className="ios-scroll relative flex-1 overflow-auto bg-[#0c0e0f] p-3.5 font-mono text-[11.5px] leading-[1.62] sm:p-4"
         >
           {filtered.length === 0 ? (
             <div className="flex h-full items-center justify-center text-[12.5px] text-ink-500">

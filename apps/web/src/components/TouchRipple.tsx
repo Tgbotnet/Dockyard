@@ -52,7 +52,7 @@ export default function TouchRipple() {
           className="absolute -translate-x-1/2 -translate-y-1/2"
         >
           <span className="wave-glow absolute inset-0 rounded-full" />
-          <span className="wave-ring absolute inset-0 rounded-full border border-[#9cb29e]/45" />
+          <span className="wave-ring absolute inset-0 rounded-full border border-[#a1a39a]/45" />
         </span>
       ))}
     </div>

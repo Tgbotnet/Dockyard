@@ -102,7 +102,7 @@ export default function GlobalBackdrop() {
           const dxN = (gx - cx) * invRx;
           const dist2 = dxN * dxN + dyN2;
           const vig = dist2 < 0.25 ? 1 : Math.max(0.22, 1 - (dist2 - 0.25) * 0.72);
-          ctx.fillStyle = `rgba(156,178,158,${(0.18 * vig).toFixed(3)})`;
+          ctx.fillStyle = `rgba(161,163,154,${(0.18 * vig).toFixed(3)})`;
           ctx.beginPath();
           ctx.arc(gx, gy, 1.05, 0, Math.PI * 2);
           ctx.fill();
@@ -254,10 +254,10 @@ export default function GlobalBackdrop() {
           if (radius < 0.55) radius = 0.55;
           else if (radius > 2.95) radius = 2.95;
 
-          // Blend Wada #69 Warm Gray (156,178,158) -> luminous Warm Gray (206,220,207) on crests
-          const rr = Math.round(156 + (206 - 156) * crestMix);
-          const gg = Math.round(178 + (220 - 178) * crestMix);
-          const bb = Math.round(158 + (207 - 158) * crestMix);
+          // Blend Wada #69 Warm Gray (161,163,154) -> luminous Warm Gray (212,214,207) on crests
+          const rr = Math.round(161 + (212 - 161) * crestMix);
+          const gg = Math.round(163 + (214 - 163) * crestMix);
+          const bb = Math.round(154 + (207 - 154) * crestMix);
           ctx.fillStyle = `rgba(${rr},${gg},${bb},${alpha.toFixed(3)})`;
           ctx.beginPath();
           ctx.arc(gx + dx, gy + dy, radius, 0, twoPi);

@@ -103,7 +103,7 @@ export default function MobileDock({
               opacity: pill.show ? 1 : 0,
             }}
           >
-            <span className="absolute left-1/2 top-[3px] h-[2px] w-4 -translate-x-1/2 rounded-full bg-[#9cb29e] shadow-[0_0_10px_rgba(156,178,158,0.88)]" />
+            <span className="absolute left-1/2 top-[3px] h-[2px] w-4 -translate-x-1/2 rounded-full bg-[#a1a39a] shadow-[0_0_10px_rgba(161,163,154,0.88)]" />
           </span>
 
           {ITEMS.map((item) => {
@@ -152,7 +152,7 @@ export default function MobileDock({
           type="button"
           onClick={handleNew}
           aria-label={newLabel}
-          className="btn-primary flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-ink-950 shadow-[0_4px_20px_rgba(156,178,158,0.36)]"
+          className="btn-primary flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-ink-950 shadow-[0_4px_20px_rgba(161,163,154,0.34)]"
         >
           <Plus className="h-5 w-5 stroke-[2.3]" />
         </button>

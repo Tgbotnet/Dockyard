@@ -23,7 +23,7 @@ function buildSmoothPath(points: ReadonlyArray<readonly [number, number]>): stri
 
 export default function Sparkline({
   values,
-  color = '#9cb29e',
+  color = '#a1a39a',
   label,
   valueText,
   subText,
@@ -125,7 +125,7 @@ export default function Sparkline({
               x2={w}
               y1={h * f}
               y2={h * f}
-              stroke="rgba(156,178,158,0.14)"
+              stroke="rgba(161,163,154,0.14)"
               strokeDasharray="2 4"
               strokeWidth="1"
               vectorEffect="non-scaling-stroke"
@@ -137,7 +137,7 @@ export default function Sparkline({
               x2={activePt[0]}
               y1="0"
               y2={h}
-              stroke="rgba(156,178,158,0.38)"
+              stroke="rgba(161,163,154,0.4)"
               strokeDasharray="2 3"
               strokeWidth="1"
               vectorEffect="non-scaling-stroke"

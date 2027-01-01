@@ -112,7 +112,7 @@ export default function Sidebar({
   return (
     <>
       {/* Desktop sidebar */}
-      <aside className="hidden h-full w-[252px] shrink-0 flex-col border-r border-white/[0.08] bg-gradient-to-b from-ink-950/88 to-[#050705]/94 backdrop-blur-2xl md:flex">
+      <aside className="hidden h-full w-[252px] shrink-0 flex-col border-r border-white/[0.08] bg-gradient-to-b from-ink-950/90 to-[#111314]/94 backdrop-blur-2xl md:flex">
         <div className="flex items-center justify-between gap-2 px-3.5 py-4">
           <button
             onClick={() => navigate('/')}
@@ -160,7 +160,7 @@ export default function Sidebar({
                 }`}
               >
                 {item.active && (
-                  <span className="absolute left-0 top-1/2 h-4 w-[3px] -translate-y-1/2 rounded-r-full bg-[#9cb29e] shadow-[0_0_12px_rgba(156,178,158,0.8)]" />
+                  <span className="absolute left-0 top-1/2 h-4 w-[3px] -translate-y-1/2 rounded-r-full bg-[#a1a39a] shadow-[0_0_12px_rgba(161,163,154,0.8)]" />
                 )}
                 <Icon
                   className={`h-4 w-4 transition-transform duration-200 group-hover:scale-105 ${
