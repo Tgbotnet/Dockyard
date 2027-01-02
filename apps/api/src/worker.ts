@@ -71,7 +71,12 @@ async function bootstrapMissingServices(): Promise<void> {
     for (const r of rows) {
       if (r.source_type === 'image' && !r.image) continue;
       if (r.source_type === 'repo' && !r.repo_url) continue;
-      if (r.dep_status && ['queued', 'building', 'deploying'].includes(r.dep_status)) continue;
+      if (
+        r.dep_status &&
+        ['queued', 'building', 'deploying', 'stopped', 'removed'].includes(r.dep_status)
+      ) {
+        continue;
+      }
       if (r.dep_status === 'active' && r.dep_docker_id && localDaemonId && r.dep_docker_id === localDaemonId) {
         continue;
       }

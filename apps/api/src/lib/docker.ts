@@ -525,44 +525,94 @@ function formatContainerExitMessage(state: any, logTail: string): string {
   return parts.join('\n');
 }
 
-async function ensureSelectiveProxyOnNetwork(envNet: string): Promise<string | null> {
-  const { settings } = await loadSelectiveProxySettings();
-  if (!settings.enabled || !settings.upstreamUrl || !settings.injectContainers) return null;
-  const alias = 'dockyard-proxy';
-  try {
-    const containers = await docker.listContainers({
-      filters: { label: ['com.docker.compose.service=api'] },
-    });
-    const apiContainer =
-      containers.find((c) => Boolean(c.NetworkSettings?.Networks?.[config.traefikNetwork])) ||
-      containers[0];
-    if (!apiContainer) {
-      return `http://host.docker.internal:${config.selectiveProxyPort}`;
-    }
+const SELECTIVE_PROXY_ALIAS = 'dockyard-proxy';
 
-    const net = docker.getNetwork(envNet);
-    const attached = apiContainer.NetworkSettings?.Networks?.[envNet];
-    if (attached) {
-      if (attached.Aliases?.includes(alias)) return `http://${alias}:${config.selectiveProxyPort}`;
-      if (attached.IPAddress) return `http://${attached.IPAddress}:${config.selectiveProxyPort}`;
-    }
+async function findApiContainer() {
+  const byLabel = await docker.listContainers({
+    filters: { label: ['com.docker.compose.service=api'] },
+  });
+  if (byLabel.length > 0) {
+    return (
+      byLabel.find((c) => Boolean(c.NetworkSettings?.Networks?.[config.traefikNetwork])) ||
+      byLabel[0]
+    );
+  }
+  // Fallback for non-Compose deployments (e.g. standalone docker run).
+  const all = await docker.listContainers();
+  return (
+    all.find((c) => String(c.Command || '').includes('apps/api/dist/index.js')) || null
+  );
+}
 
+async function attachApiAliasToNetwork(
+  envNet: string,
+  apiContainer: Docker.ContainerInfo
+): Promise<string | null> {
+  const alias = SELECTIVE_PROXY_ALIAS;
+  const net = docker.getNetwork(envNet);
+  const attached = apiContainer.NetworkSettings?.Networks?.[envNet];
+
+  if (attached) {
+    if (attached.Aliases?.includes(alias)) return `http://${alias}:${config.selectiveProxyPort}`;
+    // Previously attached without the alias (e.g. via attachSelfToNetwork): reconnect
+    // with the alias so `dockyard-proxy` DNS survives container restarts/Watchtower updates.
     try {
+      await net.disconnect({ Container: apiContainer.Id, Force: false });
       await net.connect({
         Container: apiContainer.Id,
         EndpointConfig: { Aliases: [alias] },
       });
       return `http://${alias}:${config.selectiveProxyPort}`;
     } catch (err: any) {
-      if (err?.statusCode !== 403) {
-        console.warn(`[docker] could not attach proxy container to ${envNet}: ${err?.message || err}`);
-        return null;
-      }
-      const info = await docker.getContainer(apiContainer.Id).inspect();
-      const netInfo = info.NetworkSettings?.Networks?.[envNet];
-      if (netInfo?.Aliases?.includes(alias)) return `http://${alias}:${config.selectiveProxyPort}`;
-      return netInfo?.IPAddress ? `http://${netInfo.IPAddress}:${config.selectiveProxyPort}` : null;
+      if (attached.IPAddress) return `http://${attached.IPAddress}:${config.selectiveProxyPort}`;
+      console.warn(`[docker] could not reattach proxy alias on ${envNet}: ${err?.message || err}`);
+      return null;
     }
+  }
+
+  try {
+    await net.connect({
+      Container: apiContainer.Id,
+      EndpointConfig: { Aliases: [alias] },
+    });
+    return `http://${alias}:${config.selectiveProxyPort}`;
+  } catch (err: any) {
+    if (err?.statusCode !== 403) {
+      console.warn(`[docker] could not attach proxy container to ${envNet}: ${err?.message || err}`);
+      return null;
+    }
+    const info = await docker.getContainer(apiContainer.Id).inspect();
+    const netInfo = info.NetworkSettings?.Networks?.[envNet];
+    if (netInfo?.Aliases?.includes(alias)) return `http://${alias}:${config.selectiveProxyPort}`;
+    return netInfo?.IPAddress ? `http://${netInfo.IPAddress}:${config.selectiveProxyPort}` : null;
+  }
+}
+
+export async function syncSelectiveProxyNetworks(): Promise<void> {
+  const { settings } = await loadSelectiveProxySettings();
+  if (!settings.enabled || !settings.upstreamUrl) return;
+  try {
+    const apiContainer = await findApiContainer();
+    if (!apiContainer) return;
+    const networks = await docker.listNetworks();
+    const envNets = networks.filter((n) => typeof n.Name === 'string' && n.Name.startsWith('railway-'));
+    for (const n of envNets) {
+      await attachApiAliasToNetwork(n.Name, apiContainer).catch(() => {});
+    }
+  } catch (err: any) {
+    console.warn(`[docker] selective proxy network sync failed: ${err?.message || err}`);
+  }
+}
+
+async function ensureSelectiveProxyOnNetwork(envNet: string): Promise<string | null> {
+  const { settings } = await loadSelectiveProxySettings();
+  if (!settings.enabled || !settings.upstreamUrl || !settings.injectContainers) return null;
+  try {
+    const apiContainer = await findApiContainer();
+    if (!apiContainer) {
+      return `http://host.docker.internal:${config.selectiveProxyPort}`;
+    }
+    return await attachApiAliasToNetwork(envNet, apiContainer);
   } catch (err: any) {
     console.warn(`[docker] selective proxy lookup failed: ${err?.message || err}`);
     return null;

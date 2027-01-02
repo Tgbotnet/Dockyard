@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { recordAudit } from '../lib/audit.js';
+import { syncSelectiveProxyNetworks } from '../lib/docker.js';
 import {
   getSelectiveProxyStatus,
   loadSelectiveProxySettings,
@@ -50,6 +51,9 @@ export async function proxyRoutes(app: FastifyInstance) {
         directHosts: body.directHosts,
         injectContainers: body.injectContainers,
       });
+      if (updated.enabled && updated.running) {
+        void syncSelectiveProxyNetworks();
+      }
       await recordAudit({
         action: 'proxy.update',
         targetType: 'settings',

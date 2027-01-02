@@ -6,7 +6,7 @@ import websocket from '@fastify/websocket';
 import fastifyStatic from '@fastify/static';
 import { config } from './config.js';
 import { initDb, query, queryOne } from './db.js';
-import { docker, removeContainerById } from './lib/docker.js';
+import { docker, removeContainerById, syncSelectiveProxyNetworks } from './lib/docker.js';
 import { reconcileDeployments, reconcileSingleDeployment } from './lib/reconcile.js';
 import { redis, newRedis, CHANNELS, publish, pingRedisWithTimeout } from './lib/redis.js';
 import { verifySessionToken } from './lib/crypto.js';
@@ -60,6 +60,7 @@ async function main() {
   await initDb();
   startCloudflareTunnelWatchdog();
   await initSelectiveProxy();
+  void syncSelectiveProxyNetworks();
 
   await app.register(cors, {
     origin: true,
